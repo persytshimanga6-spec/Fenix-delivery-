@@ -81,17 +81,26 @@ export function fillCommunes(select, communes, placeholder = 'Choisir la commune
 
 // Carte OpenStreetMap avec un point déplaçable (choix de l'adresse exacte).
 export const KIN = [-4.325, 15.322];
-export function mapPicker(el, onPick, start) {
+// opts.accept(lat, lng) : refuse un point (ex. hors de Kinshasa) → pas de marqueur, rien d'enregistré, opts.onReject().
+export function mapPicker(el, onPick, start, opts = {}) {
   const map = L.map(el).setView(start || KIN, start ? 16 : 12);
   addTiles(map);
-  let marker = null;
+  let marker = null, last = null;
+  const accepted = (lat, lng) => !opts.accept || opts.accept(lat, lng);
   const set = (lat, lng, zoom) => {
+    if (!accepted(lat, lng)) { opts.onReject?.(lat, lng); return false; }
     if (!marker) {
       marker = L.marker([lat, lng], { draggable: true }).addTo(map);
-      marker.on('dragend', () => { const p = marker.getLatLng(); onPick(p.lat, p.lng); });
+      marker.on('dragend', () => {
+        const p = marker.getLatLng();
+        if (!accepted(p.lat, p.lng)) { marker.setLatLng(last); opts.onReject?.(p.lat, p.lng); return; } // retour au dernier bon point
+        last = [p.lat, p.lng]; onPick(p.lat, p.lng);
+      });
     } else marker.setLatLng([lat, lng]);
+    last = [lat, lng];
     if (zoom) map.setView([lat, lng], zoom);
     onPick(lat, lng);
+    return true;
   };
   map.on('click', (e) => set(e.latlng.lat, e.latlng.lng));
   if (start) set(start[0], start[1]);
@@ -99,7 +108,10 @@ export function mapPicker(el, onPick, start) {
     map, set,
     locate: () => new Promise((ok, ko) => {
       if (!navigator.geolocation) return ko(new Error('GPS non disponible sur cet appareil'));
-      navigator.geolocation.getCurrentPosition((p) => { set(p.coords.latitude, p.coords.longitude, 17); ok(); },
+      navigator.geolocation.getCurrentPosition((p) => {
+        // Hors de la zone : la carte ne saute pas sur la position du téléphone.
+        if (set(p.coords.latitude, p.coords.longitude, 17)) ok(); else ko(Object.assign(new Error('Position hors de la zone'), { outside: true }));
+      },
         () => ko(new Error('Position GPS refusée ou introuvable')), { enableHighAccuracy: true, timeout: 15000 });
     })
   };

@@ -139,6 +139,7 @@
 <script src="/vendor/leaflet/leaflet.js"></script>
 <script type="module">
 import { $, api, esc, fc, pills, fillCommunes, run, mapPicker, quoteLines, PAY } from '/assets/app.js';
+import { inKinshasa, OUT_OF_ZONE_MSG } from '/assets/zone.js';
 const cfg = await api('/api/config');
 document.querySelectorAll('[data-company]').forEach((e) => (e.textContent = cfg.company));
 document.title = `${cfg.company} – Livraison de colis à Kinshasa`;
@@ -151,7 +152,7 @@ const step = (n) => {
   document.querySelectorAll('[data-step]').forEach((e) => e.classList.toggle('hidden', e.dataset.step !== String(n)));
   $('#stepChip').textContent = `Étape ${n} sur 4`;
   if (n === 2 && B.dest === 'domicile') {
-    if (!picker) picker = mapPicker($('#map'), (la, ln) => { B.to_lat = la; B.to_lng = ln; });
+    if (!picker) picker = newPicker();
     setTimeout(() => picker.map.invalidateSize(), 50);
   }
   $('#envoyer').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -180,7 +181,7 @@ pills($('#handMode'), [['livreur', 'Un livreur vient chercher le colis'], ['agen
 });
 pills($('#destMode'), [['domicile', 'Livraison à domicile'], ['agence', 'Retrait en agence']], B.dest, (v) => {
   B.dest = v; $('#destHome').classList.toggle('hidden', v !== 'domicile'); $('#destAgency').classList.toggle('hidden', v !== 'agence');
-  if (v === 'domicile') { if (!picker) picker = mapPicker($('#map'), (la, ln) => { B.to_lat = la; B.to_lng = ln; }); setTimeout(() => picker.map.invalidateSize(), 50); }
+  if (v === 'domicile') { if (!picker) picker = newPicker(); setTimeout(() => picker.map.invalidateSize(), 50); }
   update();
 });
 
@@ -318,17 +319,26 @@ $('#pFind').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(
 // Retour au devis puis changement de commune : la liste des quartiers suit la nouvelle commune.
 $('#go2').addEventListener('click', () => { if (P.ready && P.prov === '10' && norm($('#pCom').value) !== norm($('#qTo').value)) pCommunes().catch(() => {}); });
 
+// Carte de livraison : un point hors de Kinshasa est refusé (pas de marqueur, rien d'enregistré, pas de devis).
+function pointMsg(text, color) {
+  $('#locateMsg').textContent = text || ''; $('#locateMsg').style.color = color || 'var(--warn)';
+  $('#locateMsg').classList.toggle('hidden', !text);
+}
+function newPicker() {
+  return mapPicker($('#map'), (la, ln) => { B.to_lat = la; B.to_lng = ln; if ($('#locateMsg').textContent === OUT_OF_ZONE_MSG) pointMsg(''); },
+    undefined, { accept: inKinshasa, onReject: () => pointMsg(OUT_OF_ZONE_MSG) });
+}
 // « Me localiser » : même logique GPS que partout (mapPicker.locate), le point reste déplaçable.
 $('#locateBtn').onclick = async () => {
-  if (!picker) picker = mapPicker($('#map'), (la, ln) => { B.to_lat = la; B.to_lng = ln; });
+  if (!picker) picker = newPicker();
   const btn = $('#locateBtn'); btn.disabled = true; btn.textContent = '📍 Recherche de la position…';
   $('#locateMsg').classList.add('hidden');
   try {
     await picker.locate();
     $('#locateMsg').textContent = 'Position du téléphone trouvée : vérifiez le point et glissez-le sur la maison si besoin.';
     $('#locateMsg').style.color = 'var(--ok)';
-  } catch {
-    $('#locateMsg').textContent = 'Position GPS refusée ou introuvable — touchez la carte pour poser le point.';
+  } catch (e) {
+    $('#locateMsg').textContent = e.outside ? OUT_OF_ZONE_MSG : 'Position GPS refusée ou introuvable — touchez la carte pour poser le point.';
     $('#locateMsg').style.color = 'var(--warn)';
   } finally {
     $('#locateMsg').classList.remove('hidden'); btn.disabled = false; btn.textContent = '📍 Me localiser';
@@ -336,7 +346,10 @@ $('#locateBtn').onclick = async () => {
 };
 
 // Lecture seule, pour les tests automatiques de l'écran (aucune donnée personnelle).
-window.__fenixBooking = () => ({ to_lat: B.to_lat, to_lng: B.to_lng, center: picker?.map.getCenter(), zoom: picker?.map.getZoom() });
+window.__fenixBooking = () => ({ to_lat: B.to_lat, to_lng: B.to_lng, center: picker?.map.getCenter(), zoom: picker?.map.getZoom(),
+  markers: document.querySelectorAll('#map .leaflet-marker-icon').length });
+// Pour les tests : « toucher » la carte à des coordonnées précises (comme un doigt sur la carte).
+window.__fenixTapMap = (lat, lng) => picker?.map.fire('click', { latlng: L.latLng(lat, lng) });
 
 $('#again').onclick = () => { $('#who').reset(); $('#payForm').reset(); step(1); };
 

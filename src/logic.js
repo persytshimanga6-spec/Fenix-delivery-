@@ -1,5 +1,6 @@
 // Règles métier : prix, numéros de suivi, codes de livraison, statuts, SMS, argent.
 import crypto from 'node:crypto';
+import { inKinshasa, OUT_OF_ZONE_MSG } from '../public/assets/zone.js';
 import { db, setting } from './db.js';
 import { deliveryPrice } from './pricing.js';
 
@@ -44,6 +45,9 @@ export function quote(d) {
   const { from_commune, to_commune, size, express = false, insured = false } = d;
   const declared_value_fc = Number(d.declared_value_fc) || 0, cod_amount_fc = Number(d.cod_amount_fc) || 0;
   if (!SIZES.includes(size)) fail(400, 'Taille de colis invalide');
+  // Point de livraison hors de Kinshasa : refusé (jamais de prix fou pour un point posé à l'étranger).
+  const hasTo = d.to_lat !== undefined && d.to_lat !== null && d.to_lat !== '' && d.to_lng !== undefined && d.to_lng !== null && d.to_lng !== '';
+  if (hasTo && !d.pickup_agency_id && !inKinshasa(d.to_lat, d.to_lng)) fail(400, OUT_OF_ZONE_MSG);
   const zone = zoneBetween(from_commune, to_commune); // sert au tri au dépôt, pas au prix
   const p = deliveryPrice(d);
   const lines = [...p.lines];

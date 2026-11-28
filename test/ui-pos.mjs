@@ -258,6 +258,56 @@ try {
     await page.locator('#byProduct').scrollIntoViewIfNeeded();
     await shot('pos-7-rapports');
   });
+  await check('téléphone (390 px) : page Vente en une colonne, rien de coupé ni superposé ; vente complète ; ordinateur inchangé', async () => {
+    // ordinateur : deux colonnes, scanner à gauche, panier à droite
+    await page.goto(`${base}/agence/#vente`); await page.waitForURL(/agency_id=/); await page.waitForSelector('.pos-scan', { state: 'visible' });
+    const box = async (p, sel) => { const r = await p.locator(sel).first().boundingBox(); if (!r) throw new Error('invisible : ' + sel); return r; };
+    let scan = await box(page, '.pos-scan'), cart = await box(page, '.pos-cart');
+    assert.ok(cart.x > scan.x + scan.width - 1 && Math.abs(cart.y - scan.y) < 2, 'ordinateur : panier à droite');
+    // téléphone
+    const phone = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, storageState: await ctx.storageState() });
+    const m = await phone.newPage();
+    const errs = []; m.on('pageerror', (e) => errs.push(e.message)); m.on('dialog', (d) => d.accept());
+    await m.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
+    await m.goto(`${base}/agence/#vente`); await m.waitForURL(/agency_id=/); await m.waitForSelector('.pos-scan', { state: 'visible' });
+    await m.waitForSelector('#catalog .prod');
+    const overflowX = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflowX <= 0, `débordement horizontal : ${overflowX}px`);
+    scan = await box(m, '.pos-scan'); cart = await box(m, '.pos-cart'); const cat = await box(m, '#catalog');
+    assert.ok(scan.y + scan.height <= cart.y + 1 && cart.y + cart.height <= cat.y + 1, 'scanner, puis panier, puis produits');
+    for (const sel of ['#scanBtn', '#codeIn', '#codeForm button', '#search', '.pos-cart', '#checkout', '#clearCart']) {
+      const r = await box(m, sel); assert.ok(r.x >= 0 && r.x + r.width <= 390 + 0.5, `${sel} coupé (${r.x}, ${r.width})`);
+    }
+    // aucun texte ne déborde de son bouton / champ
+    const clipped = await m.evaluate(() => [...document.querySelectorAll('[data-panel=vente] button, [data-panel=vente] input, .prod span, .prod strong, header nav a')]
+      .filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 1 && !['INPUT'].includes(e.tagName)).map((e) => e.textContent.trim().slice(0, 30)));
+    assert.deepEqual(clipped, []);
+    // le menu du haut reste dans l'écran
+    const nav = await m.$$eval('header nav a:not(.hidden)', (as) => as.map((a) => { const r = a.getBoundingClientRect(); return [r.left, r.right]; }));
+    assert.ok(nav.every(([l, r]) => l >= 0 && r <= 390.5), 'menu lisible');
+    await m.screenshot({ path: process.env.SHOTS ? path.join(process.env.SHOTS, 'pos-12-telephone-vente.png') : '/dev/null', fullPage: false }).catch(() => {});
+    // vente complète au toucher, encaissée en espèces FC
+    await m.locator('#catalog .prod:not([disabled])').first().tap();
+    await m.tap('#checkout'); await m.waitForSelector('#payDlg[open]');
+    const dlgBox = await box(m, '#payDlg');
+    assert.ok(dlgBox.x >= 0 && dlgBox.width <= 390.5, 'encaissement en pleine largeur');
+    for (const sel of ['#payMethod', '#payReceived', '#payGo', '#payMore', '#payLines [data-pct]']) {
+      const r = await box(m, sel); assert.ok(r.x >= 0 && r.x + r.width <= 390.5, `${sel} coupé`);
+    }
+    const nameBox = await box(m, '#payLines .cartline > span:not(.thumb)');
+    assert.ok(nameBox.width > 150, `nom de l'article lisible (${nameBox.width}px)`);
+    await m.click('#payMethod [data-v=usd]'); const pr = await box(m, '#usdRate'); assert.ok(pr.x + pr.width <= 390.5);
+    await m.click('#payMethod [data-v=cash]');
+    await m.fill('#payReceived', '100000');
+    await m.locator('#payLines').scrollIntoViewIfNeeded();
+    await m.screenshot({ path: process.env.SHOTS ? path.join(process.env.SHOTS, 'pos-13-telephone-encaissement.png') : '/dev/null' }).catch(() => {});
+    const [popup] = await Promise.all([phone.waitForEvent('page'), m.tap('#payGo')]);
+    await popup.waitForLoadState(); assert.match(await popup.textContent('body'), /Merci de votre achat/);
+    const rr = await popup.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); assert.ok(rr <= 0, 'reçu sans débordement');
+    assert.deepEqual(errs, []);
+    await phone.close();
+  });
+
   assert.deepEqual(errors, []);
   console.log(`Caisse (navigateur) : ${passed} contrôles réussis dans Chrome.`);
 } catch (e) {

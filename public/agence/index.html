@@ -9,6 +9,26 @@
 <style>
 .prod{display:flex;flex-direction:column;align-items:flex-start;gap:2px;height:auto;min-height:72px;padding:10px 12px;text-align:left}
 .prod small{color:var(--muted);font-weight:500}
+.pos-layout{display:grid;gap:12px;align-items:start;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);grid-template-rows:auto 1fr;
+  grid-template-areas:"scan cart" "cat cart"}
+.pos-layout>*{min-width:0}
+.pos-scan{grid-area:scan}.pos-catalog{grid-area:cat}.pos-cart{grid-area:cart;position:sticky;top:12px}
+/* Téléphone : une seule colonne — scanner et recherche, puis panier, puis produits. Rien ne se chevauche. */
+@media (max-width:700px){
+  .pos-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:"scan" "cart" "cat"}
+  .pos-cart{position:static}
+  .wrap{padding:12px}
+  .top nav{gap:10px 14px;font-size:14px}
+  #catalog .grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))!important}
+  .pills .pill{height:38px;padding:0 12px}
+  dialog{width:100vw;max-width:100vw;max-height:100dvh;margin:0;border-radius:0;border-left:0;border-right:0}
+  #payLines .cartline{display:grid;grid-template-columns:36px minmax(0,1fr) auto;grid-template-areas:"img name name" ". pct net";gap:6px 10px;align-items:center}
+  #payLines .cartline>.thumb{grid-area:img}#payLines .cartline>span:not(.thumb){grid-area:name}
+  #payLines .cartline>label{grid-area:pct;width:auto!important;flex-direction:row!important;align-items:center;gap:8px!important}
+  #payLines .cartline>label input{width:90px}
+  #payLines .cartline>strong{grid-area:net}
+}
+.prod span,.prod strong{overflow-wrap:anywhere}.cartline span{overflow-wrap:break-word}
 .cartline{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #241A10}
 .qty button{height:32px;width:32px;padding:0}
 </style>
@@ -32,18 +52,19 @@
 
   <main class="wrap">
     <!-- Vente : scan du code-barres → panier → écran d'encaissement → reçu -->
-    <section data-panel="vente" class="grid2" style="align-items:start;grid-template-columns:minmax(0,2fr) minmax(280px,1fr)">
-      <div class="stack">
+    <section data-panel="vente" class="pos-layout">
+      <div class="stack pos-scan">
         <div class="card stack">
           <div class="label">Scanner un code-barres</div>
           <button class="primary big" id="scanBtn" type="button">Scanner un code-barres</button>
-          <form id="codeForm" class="row" style="flex-wrap:nowrap"><input id="codeIn" placeholder="Saisir le code-barres" inputmode="numeric" autocomplete="off" style="flex:1"><button class="blue">Ajouter</button></form>
+          <form id="codeForm" class="row" style="flex-wrap:nowrap"><input id="codeIn" placeholder="Saisir le code-barres" inputmode="numeric" autocomplete="off" style="flex:1;min-width:0"><button class="blue">Ajouter</button></form>
           <div id="scanMsg" class="pos-banner hidden" role="status"></div>
           <div class="pills" id="quick"></div>
         </div>
-        <input id="search" placeholder="Chercher un article ou un service"><div id="catalog" class="stack"></div>
+        <input id="search" placeholder="Chercher un article ou un service">
       </div>
-      <div class="card stack" style="position:sticky;top:12px">
+      <div id="catalog" class="stack pos-catalog"></div>
+      <div class="card stack pos-cart">
         <div class="spread"><h2 style="margin:0">Panier</h2><button type="button" id="clearCart" class="ghost small">Vider le panier</button></div>
         <div id="cart" class="small"></div>
         <div class="spread"><span>Total</span><strong id="cartTotal" style="font-size:22px">0 FC</strong></div>

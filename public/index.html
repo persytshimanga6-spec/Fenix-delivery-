@@ -225,28 +225,44 @@ const P = { ready: false, prov: '10', quartiers: [] };
 const ALIASES = { LINGAWALA: 'LINGWALA', KINSENSO: 'KISENSO' };
 const norm = (v) => { const k = String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return ALIASES[k] || k; };
 const opts = (list, ph) => `<option value="">${esc(ph)}</option>` + list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+// Changer un niveau vide TOUT DE SUITE les niveaux en dessous (quartier et code postal compris) :
+// jamais d'ancien quartier ni d'ancien code affichés. Une réponse en retard d'un ancien choix est ignorée.
+let pSeq = 0;
+function clearBelow(level) {
+  const empty = { pVille: 'Choisir la ville ou le territoire', pCom: 'Choisir la commune', pQuart: 'Choisir le quartier' };
+  const order = ['pVille', 'pCom', 'pQuart'];
+  for (const id of order.slice(order.indexOf(level))) $('#' + id).innerHTML = opts([], empty[id]);
+  P.quartiers = []; $('#pCode').value = '';
+}
 async function pVilles(keep) {
+  const seq = ++pSeq; clearBelow('pVille');
   P.prov = $('#pProv').value;
   const vs = P.prov ? await api(`/api/postal/villes?province=${encodeURIComponent(P.prov)}`) : [];
+  if (seq !== pSeq) return;
   $('#pVille').innerHTML = opts(vs.map((v) => [v.id, v.kind === 'territoire' ? `${v.nom} (territoire)` : v.nom]), 'Choisir la ville ou le territoire');
   if (vs.length === 1) $('#pVille').value = vs[0].id; // Kinshasa : une seule ville
   if (keep?.ville) $('#pVille').value = keep.ville;
   $('#pOut').textContent = P.prov && P.prov !== '10' ? 'Livraison hors Kinshasa : pas encore ouverte (Kinshasa est la zone pilote). Le code postal est donné pour information.' : '';
   $('#pOut').classList.toggle('hidden', !P.prov || P.prov === '10');
-  await pCommunes(keep);
+  await pCommunes(keep, seq);
 }
-async function pCommunes(keep) {
+async function pCommunes(keep, seq = ++pSeq) {
+  clearBelow('pCom');
   const v = $('#pVille').value;
   const cs = v ? await api(`/api/postal/communes?ville=${v}`) : [];
+  if (seq !== pSeq) return;
   $('#pCom').innerHTML = opts(cs.map((c) => [c, c]), 'Choisir la commune');
   // Kinshasa : la commune d'arrivée choisie au devis est proposée d'office.
   const want = keep?.commune || (P.prov === '10' ? cs.find((c) => norm(c) === norm($('#qTo').value)) : '');
   if (want) $('#pCom').value = want;
-  await pQuartiers(keep);
+  await pQuartiers(keep, seq);
 }
-async function pQuartiers(keep) {
+async function pQuartiers(keep, seq = ++pSeq) {
+  clearBelow('pQuart');
   const v = $('#pVille').value, c = $('#pCom').value;
-  P.quartiers = v && c ? await api(`/api/postal/quartiers?ville=${v}&commune=${encodeURIComponent(c)}`) : [];
+  const qs = v && c ? await api(`/api/postal/quartiers?ville=${v}&commune=${encodeURIComponent(c)}`) : [];
+  if (seq !== pSeq) return;
+  P.quartiers = qs;
   // Même nom 2 fois (2 codes) : le code est affiché à côté du nom pour choisir.
   $('#pQuart').innerHTML = opts(P.quartiers.map((q) => [q.id, q.label]), 'Choisir le quartier');
   if (keep?.quartier) $('#pQuart').value = keep.quartier;

@@ -43,6 +43,37 @@ try {
     assert.equal(await page.inputValue('#pCode'), '7110100');
     assert.match(await page.textContent('#pOut'), /hors Kinshasa/);
   });
+  await check('changer Province, Ville ou Commune vide tout de suite Quartier et Code postal (même si le réseau est lent)', async () => {
+    const empty = async (why) => {
+      assert.equal(await page.inputValue('#pCode'), '', `code encore affiché après ${why}`);
+      assert.equal(await page.$eval('#pQuart', (e) => e.options.length), 1, `quartiers encore là après ${why}`);
+    };
+    await sel('#pProv', 'Tshuapa'); await sel('#pVille', 'Ikela (territoire)'); await sel('#pCom', 'IKELA');
+    await page.waitForFunction(() => document.querySelectorAll('#pQuart option').length > 1);
+    await page.selectOption('#pQuart', { label: 'TSHUAPA' }); assert.equal(await page.inputValue('#pCode'), '4505050');
+    // réseau lent : la réponse arrive 1,5 s plus tard, l'écran doit déjà être vide
+    await page.route('**/api/postal/**', async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
+    await page.selectOption('#pProv', { label: 'Kinshasa' }); await empty('Tshuapa → Kinshasa');
+    assert.equal(await page.$eval('#pCom', (e) => e.options.length), 1);
+    await page.unroute('**/api/postal/**');
+    await page.waitForFunction(() => document.querySelector('#pVille').value !== '');
+    await sel('#pCom', 'GOMBE'); await page.waitForFunction(() => document.querySelectorAll('#pQuart option').length > 1);
+    await page.selectOption('#pQuart', { label: 'LEMERA' }); assert.equal(await page.inputValue('#pCode'), '1003101');
+    await page.route('**/api/postal/**', async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
+    await page.selectOption('#pCom', 'KALAMU'); await empty('GOMBE → KALAMU');
+    await page.unroute('**/api/postal/**');
+    await page.waitForFunction(() => document.querySelectorAll('#pQuart option').length > 1);
+    await page.selectOption('#pQuart', { label: 'MATONGE II' }); assert.equal(await page.inputValue('#pCode'), '1022091');
+    await sel('#pProv', 'Haut-Katanga'); await sel('#pVille', 'Lubumbashi'); await sel('#pCom', 'ANNEXE');
+    await page.waitForFunction(() => document.querySelectorAll('#pQuart option').length > 1);
+    await page.selectOption('#pQuart', { label: 'KALEBUKA' });
+    await page.route('**/api/postal/**', async (r) => { await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
+    const other = await page.$eval('#pVille', (e) => [...e.options].find((o) => o.value && o.textContent !== 'Lubumbashi').value);
+    await page.selectOption('#pVille', other); await empty('changement de ville');
+    await page.unroute('**/api/postal/**');
+    await page.waitForTimeout(1700);
+  });
+
   await check('cas (b) : Kwilu → Gungu → GUNGU montre « GUNGU — 3203011 » et « GUNGU — 3203020 »', async () => {
     await sel('#pProv', 'Kwilu'); await sel('#pVille', 'Gungu (territoire)'); await sel('#pCom', 'GUNGU');
     await page.waitForFunction(() => document.querySelectorAll('#pQuart option').length > 1);

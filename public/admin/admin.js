@@ -616,6 +616,17 @@ const pages = {
           <tr><td>Coût d'achat des articles vendus</td><td style="text-align:right">− ${fc(r.cogs_fc)}</td></tr>
           <tr><td><strong>Bénéfice brut</strong></td><td style="text-align:right"><strong style="color:var(${r.gross_profit_fc < 0 ? '--bad' : '--ok'})">${fc(r.gross_profit_fc)}</strong></td></tr></tbody></table>
           <p class="tiny muted" style="margin:0">Les services et les articles sans prix d'achat comptent avec un coût de 0 FC.</p></div>
+        <div class="card stack"><div class="spread"><h2 style="margin:0">Par produit</h2><span class="small muted">Du plus vendu au moins vendu, ${LBL[period]}</span></div>
+          ${r.by_product.length ? `<div class="scroll"><table><thead><tr><th>Produit</th><th style="text-align:right">Vendus</th><th style="text-align:right">Recettes</th>
+            <th style="text-align:right">Coût d'achat</th><th style="text-align:right">Bénéfice</th><th style="text-align:right">Stock restant</th></tr></thead><tbody id="byProduct">
+            ${r.by_product.map((x) => `<tr><td>${esc(x.name)}</td><td style="text-align:right">${x.sold}</td><td style="text-align:right"><strong>${fc(x.revenue_fc)}</strong></td>
+              <td style="text-align:right">${fc(x.cogs_fc)}</td><td style="text-align:right;color:var(${x.profit_fc < 0 ? '--bad' : '--ink'})">${fc(x.profit_fc)}</td>
+              <td style="text-align:right">${x.stock_left === null ? '—' : x.stock_left}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><th>Total</th><th style="text-align:right">${r.by_product.reduce((t, x) => t + x.sold, 0)}</th>
+              <th style="text-align:right">${fc(r.by_product.reduce((t, x) => t + x.revenue_fc, 0))}</th><th style="text-align:right">${fc(r.by_product.reduce((t, x) => t + x.cogs_fc, 0))}</th>
+              <th style="text-align:right">${fc(r.by_product.reduce((t, x) => t + x.profit_fc, 0))}</th><th></th></tr></tfoot></table></div>`
+            : '<p class="muted" style="margin:0">Aucun produit vendu sur cette période.</p>'}
+          <p class="tiny muted" style="margin:0">Recettes après remises. Stock restant : total de toutes les agences (« — » pour les services).</p></div>
         <div class="card stack"><h2 style="margin:0">Ventes par jour (FC)</h2>
           <div class="bars" role="img" aria-label="Ventes par jour, ${LBL[period]}">${r.by_day.map((d) => `<div class="bar" tabindex="0">
             <i style="height:${d.revenue_fc ? Math.max(2, (d.revenue_fc / max) * 100) : 0}%"></i><span class="tip">${day(d.day)} · ${fc(d.revenue_fc)} · ${d.transactions} vente${d.transactions > 1 ? 's' : ''}</span></div>`).join('')}</div>

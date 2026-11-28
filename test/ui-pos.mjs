@@ -217,6 +217,16 @@ try {
     await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
     const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
     assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*2 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa) − 3 × 1 500
+    // Par produit : trié par recettes, bénéfice = recettes − coût
+    const rows = await page.$$eval('#byProduct tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.replace(/[\u202f\u00a0]/g, ' ').trim())));
+    assert.ok(rows.length >= 1);
+    assert.deepEqual(rows[0], ['Biscuits crackers', '3', '6 500 FC', '4 500 FC', '2 000 FC', '9']);
+    const n = (t) => Number(t.replace(/\D/g, ''));
+    for (let i = 1; i < rows.length; i++) assert.ok(n(rows[i - 1][2]) >= n(rows[i][2]));
+    await page.click('#rp [data-v=week]'); await page.waitForFunction(() => /sur 7 jours/.test(document.querySelector('#rOut').textContent));
+    assert.ok(await page.locator('#byProduct').count());
+    await page.click('#rp [data-v=today]'); await page.waitForTimeout(300);
+    await page.locator('#byProduct').scrollIntoViewIfNeeded();
     await shot('pos-7-rapports');
   });
   assert.deepEqual(errors, []);

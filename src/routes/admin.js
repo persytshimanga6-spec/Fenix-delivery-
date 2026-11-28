@@ -434,8 +434,17 @@ export function salesReport(period = 'today') {
     const row = byDay.find((x) => x.day === day);
     series.push({ day, transactions: row?.transactions || 0, revenue_fc: row?.revenue_fc || 0 });
   }
+  // Par produit : ce que chaque article a vendu (recettes après remises, coût figé à la vente), du plus gros au plus petit.
+  const byProduct = db.prepare(`SELECT p.id product_id, p.name, p.is_service, SUM(i.qty) sold,
+      SUM(i.qty * i.unit_price_fc - i.discount_fc) revenue_fc, SUM(i.qty * i.unit_cost_fc) cogs_fc,
+      CASE WHEN p.is_service THEN NULL ELSE (SELECT COALESCE(SUM(st.qty),0) FROM stock st JOIN agencies a ON a.id = st.agency_id
+        WHERE st.product_id = p.id AND a.active = 1) END stock_left
+    FROM sale_items i JOIN sales x ON x.id = i.sale_id JOIN products p ON p.id = i.product_id
+    WHERE date(x.created_at) >= ${since} GROUP BY p.id HAVING sold > 0 ORDER BY revenue_fc DESC, sold DESC, p.name`).all()
+    .map((x) => ({ ...x, is_service: !!x.is_service, profit_fc: grossProfit(x.revenue_fc, x.cogs_fc) }));
   return {
     period: PERIODS[period] === undefined ? 'today' : period,
+    by_product: byProduct,
     total_sales_fc: s.revenue, revenue_fc: s.revenue, transactions: s.transactions, products_sold: it.sold,
     stock_value_fc: stockValue(), cogs_fc: it.cogs, gross_profit_fc: grossProfit(s.revenue, it.cogs), by_day: series
   };

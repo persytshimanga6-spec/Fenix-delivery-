@@ -198,11 +198,39 @@ try {
       const w = await admin.ok('GET', '/api/admin/report-sales?period=week'); assert.equal(w.by_day.length, 7);
       const m = await admin.ok('GET', '/api/admin/report-sales?period=month'); assert.equal(m.by_day.length, 30); assert.equal(m.by_day.at(-1).revenue_fc, 21000);
     });
+    await check('rapport par produit : trié par recettes, après remises, bénéfice par ligne et total, période', async () => {
+      const r = await admin.ok('GET', '/api/admin/report-sales?period=today');
+      const rows = r.by_product;
+      for (let i = 1; i < rows.length; i++) assert.ok(rows[i - 1].revenue_fc >= rows[i].revenue_fc, 'trié par recettes');
+      const c = rows.find((x) => x.product_id === crackers.id), sp = rows.find((x) => x.product_id === starch.id);
+      // crackers : 2 × 2 500 à 20 % (4 000) + 2 × 2 500 M-Pesa (5 000) = 9 000 FC ; coût 4 × 1 500
+      assert.deepEqual([c.sold, c.revenue_fc, c.cogs_fc, c.profit_fc], [4, 9000, 6000, 3000]);
+      assert.equal(sp.revenue_fc, 6000 + 6000); assert.equal(sp.profit_fc, sp.revenue_fc - sp.cogs_fc);
+      assert.equal(c.stock_left, (await admin.ok('GET', '/api/admin/products')).stock.filter((x) => x.product_id === crackers.id).reduce((t, x) => t + x.qty, 0));
+      for (const x of rows) assert.equal(x.profit_fc, x.revenue_fc - x.cogs_fc);
+      assert.equal(rows.reduce((t, x) => t + x.revenue_fc, 0), r.revenue_fc); assert.equal(rows.reduce((t, x) => t + x.cogs_fc, 0), r.cogs_fc);
+      assert.equal(rows.reduce((t, x) => t + x.profit_fc, 0), r.gross_profit_fc);
+      assert.ok(!rows.some((x) => x.sold === 0)); // 0 vente : absent
+      const info = await agent.ok('GET', '/api/agency/info');
+      assert.ok(!rows.some((x) => x.name === 'Carton grand')); assert.ok(info.products.some((p) => p.name === 'Carton grand'));
+      // service : stock « — » (null)
+      const photos = info.products.find((p) => p.is_service);
+      await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', items: [{ product_id: photos.id, qty: 1 }] });
+      assert.equal((await admin.ok('GET', '/api/admin/report-sales?period=today')).by_product.find((x) => x.product_id === photos.id).stock_left, null);
+      // vente d'il y a 3 jours : absente d'Aujourd'hui, présente dans Semaine
+      const { db } = await import('../src/db.js');
+      const old = db.prepare("INSERT INTO sales (agency_id, user_id, total_fc, pay_method, created_at) VALUES (?, 1, 3000, 'cash', datetime('now','-3 day'))").run(agencyId).lastInsertRowid;
+      const carton = info.products.find((p) => p.name === 'Carton grand');
+      db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc) VALUES (?, ?, 1, 4000, 0)').run(old, carton.id);
+      assert.ok(!(await admin.ok('GET', '/api/admin/report-sales?period=today')).by_product.some((x) => x.product_id === carton.id));
+      assert.ok((await admin.ok('GET', '/api/admin/report-sales?period=week')).by_product.some((x) => x.product_id === carton.id));
+      db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(old); db.prepare('DELETE FROM sales WHERE id = ?').run(old);
+    });
     await check('historique : recherche par n° de reçu ou par date (back-office et agence)', async () => {
       const byNo = await admin.ok('GET', `/api/admin/sales?q=${encodeURIComponent(receiptNo(saleId))}`);
       assert.equal(byNo.rows.length, 1); assert.equal(byNo.rows[0].total_fc, 10000);
       const today = new Date().toISOString().slice(0, 10);
-      assert.equal((await admin.ok('GET', `/api/admin/sales?q=${today}`)).total, 3);
+      assert.equal((await admin.ok('GET', `/api/admin/sales?q=${today}`)).total, 4); // 3 ventes + 1 service (rapport par produit)
       assert.equal((await admin.ok('GET', '/api/admin/sales?q=2001-01-01')).total, 0);
       assert.equal((await agent.ok('GET', `/api/agency/sales?q=${saleId}`)).rows.length, 1);
     });

@@ -86,6 +86,11 @@
             <p id="pOut" class="small hidden" style="margin:0;color:var(--warn)"></p>
           </div>
           <label class="f">Repère de livraison<input name="to_landmark" placeholder="Ex. portail bleu après l'église"></label>
+          <div class="row" style="gap:10px;align-items:center">
+            <button type="button" id="locateBtn" class="ghost">📍 Me localiser</button>
+            <span class="tiny muted" style="flex:1;min-width:180px">Localise le téléphone, pas la maison : vérifiez le point et déplacez-le si besoin.</span>
+          </div>
+          <p id="locateMsg" class="small hidden" role="status" style="margin:0;color:var(--warn)"></p>
           <div id="map" class="map" style="height:260px"></div>
           <p class="tiny muted" style="margin:0">Touchez la carte à l'endroit de la livraison.</p>
         </div>
@@ -312,6 +317,26 @@ $('#pFind').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(
 })();
 // Retour au devis puis changement de commune : la liste des quartiers suit la nouvelle commune.
 $('#go2').addEventListener('click', () => { if (P.ready && P.prov === '10' && norm($('#pCom').value) !== norm($('#qTo').value)) pCommunes().catch(() => {}); });
+
+// « Me localiser » : même logique GPS que partout (mapPicker.locate), le point reste déplaçable.
+$('#locateBtn').onclick = async () => {
+  if (!picker) picker = mapPicker($('#map'), (la, ln) => { B.to_lat = la; B.to_lng = ln; });
+  const btn = $('#locateBtn'); btn.disabled = true; btn.textContent = '📍 Recherche de la position…';
+  $('#locateMsg').classList.add('hidden');
+  try {
+    await picker.locate();
+    $('#locateMsg').textContent = 'Position du téléphone trouvée : vérifiez le point et glissez-le sur la maison si besoin.';
+    $('#locateMsg').style.color = 'var(--ok)';
+  } catch {
+    $('#locateMsg').textContent = 'Position GPS refusée ou introuvable — touchez la carte pour poser le point.';
+    $('#locateMsg').style.color = 'var(--warn)';
+  } finally {
+    $('#locateMsg').classList.remove('hidden'); btn.disabled = false; btn.textContent = '📍 Me localiser';
+  }
+};
+
+// Lecture seule, pour les tests automatiques de l'écran (aucune donnée personnelle).
+window.__fenixBooking = () => ({ to_lat: B.to_lat, to_lng: B.to_lng, center: picker?.map.getCenter(), zoom: picker?.map.getZoom() });
 
 $('#again').onclick = () => { $('#who').reset(); $('#payForm').reset(); step(1); };
 

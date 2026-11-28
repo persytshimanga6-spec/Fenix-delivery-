@@ -22,7 +22,7 @@ const b = await pw.chromium.launch({ executablePath: chrome, args: ['--no-sandbo
 try {
   const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
-  const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+  const errors = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('dialog', (d) => d.accept());
   await page.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
   const shot = (n, p = page) => process.env.SHOTS && p.screenshot({ path: path.join(process.env.SHOTS, `${n}.png`), fullPage: false });
 
@@ -103,22 +103,35 @@ try {
   });
 
   let receipt;
-  await check('caisse : code-barres saisi → « Ajouté » (+1), inconnu → message clair, encaissement remise / reçu / monnaie, reçu ouvert', async () => {
+  await check('caisse : scan → paiement ouvert tout de suite ; « Scanner un autre article » ; code inconnu → pas de paiement ; encaissement et reçu', async () => {
     await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#codeIn');
+    const money = async (sel) => (await page.textContent(sel)).replace(/[  ]/g, ' ');
+    // 1er scan : ajouté (+1) et paiement ouvert avec le bon total
     await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter');
-    await page.waitForSelector('#scanMsg:not(.hidden)');
+    await page.waitForSelector('#payDlg[open]');
     assert.match(await page.textContent('#scanMsg'), /Ajouté : « Biscuits crackers » \(\+1\)/);
-    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(300);
-    await page.fill('#codeIn', '999'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(300);
+    assert.equal(await money('#payTotal'), '2 500 FC');
+    assert.match(await page.textContent('#payLines'), /Biscuits crackers/);
+    assert.ok(await page.locator('#payLines .thumb').count(), 'photo de la ligne');
+    // « Scanner un autre article » : retour à la vente, panier gardé, 2e scan → paiement avec le total des deux
+    await page.click('#payMore'); assert.equal(await page.locator('#payDlg[open]').count(), 0);
+    assert.equal(await money('#cartTotal'), '2 500 FC');
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter');
+    await page.waitForSelector('#payDlg[open]'); await page.waitForTimeout(100);
+    assert.equal(await money('#payTotal'), '5 000 FC');
+    // code inconnu : message clair, le paiement ne s'ouvre pas
+    await page.click('#payMore');
+    await page.fill('#codeIn', '999'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(400);
     assert.equal(await page.textContent('#scanMsg'), 'Produit introuvable — vérifiez le code ou ajoutez le produit');
-    assert.match(await page.textContent('#cartTotal'), /5\s000 FC/);
+    assert.equal(await page.locator('#payDlg[open]').count(), 0);
     await shot('pos-4-caisse-panier');
+    // « Encaisser » rouvre le paiement ; remise, montant reçu, monnaie
     await page.click('#checkout'); await page.waitForSelector('#payDlg[open]');
     await page.fill('#payDiscount', '500'); await page.fill('#payReceived', '1000');
     assert.ok(await page.locator('#payGo').isDisabled(), 'bloqué si montant reçu < total');
     assert.ok(await page.locator('#payChange.bad').count());
     await page.fill('#payReceived', '10000');
-    assert.match(await page.textContent('#payChange'), /5\s500 FC/);
+    assert.equal(await money('#payChange'), '5 500 FC');
     await shot('pos-5-encaissement');
     const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
     await popup.waitForLoadState();
@@ -127,6 +140,19 @@ try {
     assert.ok(await popup.locator('.r-code svg').isVisible());
     await shot('pos-6-recu', popup);
     await popup.close();
+    // stock baissé : 12 − 2 = 10
+    await page.waitForTimeout(300);
+    assert.match(await page.textContent('[data-add]:has-text("Biscuits crackers") small'), /Stock : 10/);
+  });
+
+  await check('ajout rapide (+ article) : ajouté au panier sans ouvrir le paiement ; « Encaisser » l’ouvre', async () => {
+    const chip = page.locator('#quick [data-add]').first();
+    await chip.waitFor(); await chip.click(); await chip.click(); await page.waitForTimeout(200);
+    assert.equal(await page.locator('#payDlg[open]').count(), 0);
+    assert.match((await page.textContent('#cartTotal')).replace(/[  ]/g, ' '), /5 000 FC/);
+    await page.click('#checkout'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payDlg [data-cancel]');
+    await page.click('#clearCart').catch(() => {}); // vider (confirmation acceptée ci-dessous)
   });
 
   await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {

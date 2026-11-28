@@ -37,6 +37,7 @@ function renderCart() {
       <span>${fc(p.price_fc * n)}</span><button class="ghost" data-del="${id}" aria-label="Retirer ${esc(p.name)}" title="Retirer" style="height:32px;width:32px;padding:0">🗑</button></div>`;
   }).join('') || '<p class="muted">Scannez un article ou touchez-le pour l’ajouter.</p>';
   $('#cartTotal').textContent = fc(cartTotal());
+  if (!cart.size) payOpenForCart = false;
 }
 function addToCart(p, { from = 'touch' } = {}) {
   const n = cart.get(p.id) || 0;
@@ -59,13 +60,14 @@ async function addByCode(raw) {
     const p = await A(`/products/barcode/${encodeURIComponent(code)}`);
     const known = product(p.id);
     if (known) known.qty = p.qty; else info.products.push(p);
-    addToCart(known || p, { from: 'scan' });
+    // Paiement direct : l'article est ajouté et l'écran de paiement s'ouvre tout de suite.
+    if (addToCart(known || p, { from: 'scan' })) openPay();
   } catch (e) { banner(e.status === 404 ? 'Produit introuvable — vérifiez le code ou ajoutez le produit' : e.message, 'err'); }
 }
 $('#scanBtn').onclick = async () => { const code = await scanCode(); if (code) await addByCode(code); };
 $('#codeForm').onsubmit = async (e) => { e.preventDefault(); const v = $('#codeIn').value; $('#codeIn').value = ''; await addByCode(v); $('#codeIn').focus(); };
 $('#search').oninput = renderCatalog;
-$('#clearCart').onclick = () => { if (cart.size && confirm('Vider tout le panier ?')) { cart.clear(); renderCart(); } };
+$('#clearCart').onclick = () => { if (cart.size && confirm('Vider tout le panier ?')) { cart.clear(); payOpenForCart = false; renderCart(); } };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-add],[data-inc],[data-dec],[data-del]');
   if (!el || !$('[data-panel=vente]').contains(el)) return;
@@ -108,13 +110,24 @@ function setPay(v) {
   if (v !== 'cash' && !receivedTouched) $('#payReceived').value = payState().total;
   renderPay();
 }
-$('#checkout').onclick = () => {
+// Ouvre l'écran de paiement (après un scan, ou avec « Encaisser »). Remise et moyen de paiement sont gardés
+// si l'on revient scanner un autre article ; le montant reçu est remis à zéro car le total a changé.
+let payOpenForCart = false;
+function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
-  $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id); return `<div class="spread"><span>${n} × ${esc(p.name)}</span><span>${fc(n * p.price_fc)}</span></div>`; }).join('');
-  $('#payDiscount').value = 0; $('#payReceived').value = ''; receivedTouched = false; salePay = 'cash';
+  $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
+    return `<div class="cartline">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)}</div></span><strong>${fc(n * p.price_fc)}</strong></div>`; }).join('');
+  if (!payOpenForCart) { $('#payDiscount').value = 0; salePay = 'cash'; payOpenForCart = true; }
+  $('#payReceived').value = ''; receivedTouched = false;
   pills($('#payMethod'), POS_PAY, salePay, setPay);
-  renderPay(); dlg.showModal(); $('#payReceived').focus();
-};
+  if (salePay !== 'cash') $('#payReceived').value = Math.max(0, payState().total);
+  renderPay();
+  if (!dlg.open) dlg.showModal();
+  $('#payReceived').focus();
+}
+$('#checkout').onclick = openPay;
+// « Scanner un autre article » : retour à la vente, panier gardé ; le prochain scan rouvre le paiement.
+$('#payMore').onclick = () => { dlg.close(); $('#codeIn').focus(); };
 $('#payDiscount').oninput = () => { if (salePay !== 'cash' && !receivedTouched) $('#payReceived').value = Math.max(0, payState().total); renderPay(); };
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
 dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
@@ -128,7 +141,7 @@ $('#payForm').onsubmit = run(async (e) => {
     dlg.close();
     window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
     toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
-    cart.clear(); await load(); renderCatalog(); renderCart();
+    cart.clear(); payOpenForCart = false; await load(); renderCatalog(); renderCart();
   } finally { $('#payGo').disabled = false; }
 });
 

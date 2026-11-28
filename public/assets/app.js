@@ -9,9 +9,10 @@ export const when = (s) => {
   const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
   return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
-export const PAY = { mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', cash: 'Espèces au comptoir', carte: 'Carte bancaire', cod: 'Payé à la livraison (ancien)', compte: 'Sur compte (facture)' };
+export const PAY = { usd: 'Dollars ($)', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', cash: 'Espèces au comptoir', carte: 'Carte bancaire', cod: 'Payé à la livraison (ancien)', compte: 'Sur compte (facture)' };
 // Caisse au comptoir : Espèces, M-Pesa, Orange, Airtel + Carte bancaire (terminal externe), rien d'autre.
-export const POS_PAY = [['cash', 'Espèces'], ['mpesa', 'M-Pesa'], ['orange', 'Orange Money'], ['airtel', 'Airtel Money'], ['carte', 'Carte bancaire']];
+export const POS_PAY = [['cash', 'Espèces FC'], ['usd', 'Dollars ($)'], ['mpesa', 'M-Pesa'], ['orange', 'Orange Money'], ['airtel', 'Airtel Money'], ['carte', 'Carte bancaire']];
+export const usd = (n) => `${Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
 export const receiptNo = (id) => `#${String(id).padStart(6, '0')}`;
 export const SELLER_KEY = 'fx_seller_mode';
 

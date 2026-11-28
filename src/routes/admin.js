@@ -345,7 +345,8 @@ r.post('/stock', (req, res) => {
 r.get('/cash', (_req, res) => {
   const open = db.prepare(`SELECT holder_type, holder_id,
     SUM(CASE WHEN method = 'cash' THEN amount_fc ELSE 0 END) cash_fc,
-    SUM(CASE WHEN method != 'cash' THEN amount_fc ELSE 0 END) mobile_fc,
+    SUM(CASE WHEN method NOT IN ('cash','usd') THEN amount_fc ELSE 0 END) mobile_fc,
+    ROUND(SUM(CASE WHEN method = 'usd' THEN COALESCE(amount_usd,0) ELSE 0 END), 2) usd,
     COUNT(DISTINCT shipment_id) shipments
     FROM cash WHERE closing_id IS NULL GROUP BY holder_type, holder_id`).all();
   // Chaque livreur a le taux de SON type (salarié ou indépendant).
@@ -376,9 +377,10 @@ export function closeCash(holderType, holderId, given, note, user) {
     const rows = db.prepare('SELECT * FROM cash WHERE holder_type = ? AND holder_id = ? AND closing_id IS NULL').all(holderType, holderId);
     if (!rows.length) fail(409, 'Rien à remettre');
     const expected = rows.filter((x) => x.method === 'cash').reduce((s, x) => s + x.amount_fc, 0);
-    const mobile = rows.filter((x) => x.method !== 'cash').reduce((s, x) => s + x.amount_fc, 0);
-    const id = db.prepare(`INSERT INTO closings (holder_type, holder_id, day, expected_cash_fc, given_cash_fc, mobile_fc, gap_fc, note, validated_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(holderType, holderId, today(), expected, given, mobile, given - expected, note || null, user.id).lastInsertRowid;
+    const mobile = rows.filter((x) => !['cash', 'usd'].includes(x.method)).reduce((s, x) => s + x.amount_fc, 0);
+    const dollars = Math.round(rows.filter((x) => x.method === 'usd').reduce((s, x) => s + (x.amount_usd || 0), 0) * 100) / 100;
+    const id = db.prepare(`INSERT INTO closings (holder_type, holder_id, day, expected_cash_fc, given_cash_fc, mobile_fc, gap_fc, note, validated_by, usd_received)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(holderType, holderId, today(), expected, given, mobile, given - expected, note || null, user.id, dollars).lastInsertRowid;
     db.prepare(`UPDATE cash SET closing_id = ? WHERE id IN (${rows.map(() => '?').join(',')})`).run(id, ...rows.map((x) => x.id));
     return db.prepare('SELECT * FROM closings WHERE id = ?').get(id);
   })();

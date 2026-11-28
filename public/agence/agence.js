@@ -1,4 +1,4 @@
-import { $, $$, api, esc, fc, when, toast, run, pills, fillCommunes, mapPicker, requireLogin, logout, PAY, quoteLines, POS_PAY, receiptNo, scanCode, SELLER_KEY } from '/assets/app.js';
+import { $, $$, api, esc, fc, when, toast, run, pills, fillCommunes, mapPicker, requireLogin, logout, PAY, quoteLines, POS_PAY, receiptNo, scanCode, SELLER_KEY, usd } from '/assets/app.js';
 
 const cfg = await api('/api/config');
 $$('[data-company]').forEach((e) => (e.textContent = cfg.company));
@@ -125,16 +125,29 @@ function lineCalc(id) {
 function payState() {
   const lines = [...cart.keys()].map(lineCalc);
   const sub = lines.reduce((t, l) => t + l.gross, 0), discount = lines.reduce((t, l) => t + l.discount, 0), total = sub - discount;
-  const received = $('#payReceived').value === '' ? NaN : num($('#payReceived').value);
+  // Dollars : le client apporte des $, au taux du jour tapé à la caisse ; la monnaie est rendue en FC.
+  const isUsd = salePay === 'usd';
+  const rate = Math.round(Number($('#usdRate').value) || 0);
+  const totalUsd = rate > 0 ? Math.ceil((total / rate) * 100) / 100 : NaN;
+  const raw = $('#payReceived').value;
+  const receivedUsd = isUsd && raw !== '' ? Math.round(Number(raw) * 100) / 100 : NaN;
+  const received = isUsd ? (Number.isFinite(receivedUsd) && rate > 0 ? Math.round(receivedUsd * rate) : NaN) : raw === '' ? NaN : num(raw);
   let err = lines.find((l) => l.err)?.err || '';
   if (err) { /* remise refusée */ }
-  else if (!Number.isFinite(received)) err = 'Saisissez le montant reçu';
-  else if (received < total) err = `Montant reçu insuffisant : il manque ${fc(total - received)}`;
-  return { lines, sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err };
+  else if (isUsd && !(rate >= 100)) err = 'Tapez le taux du jour (1 $ = … FC) avant de continuer';
+  else if (!Number.isFinite(received)) err = isUsd ? 'Saisissez les dollars apportés par le client' : 'Saisissez le montant reçu';
+  else if (received < total) err = isUsd ? `Montant apporté insuffisant : il manque ${usd(Math.ceil(((total - received) / rate) * 100) / 100)} (${fc(total - received)})`
+    : `Montant reçu insuffisant : il manque ${fc(total - received)}`;
+  return { lines, sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err, isUsd, rate, totalUsd, receivedUsd };
 }
 function renderPay() {
   const st = payState();
   $('#paySub').textContent = fc(st.sub); $('#payTotal').textContent = fc(Math.max(0, st.total));
+  $('#usdBox').classList.toggle('hidden', !st.isUsd);
+  $('#usdTotal').textContent = Number.isFinite(st.totalUsd) ? `${usd(st.totalUsd)} · ${fc(st.total)}` : '—';
+  $('#payRecLabel').textContent = st.isUsd ? 'Montant apporté par le client ($)' : 'Montant reçu (FC)';
+  $('#payReceived').step = st.isUsd ? '0.01' : '1';
+  $('#payChangeLabel').textContent = st.isUsd ? 'Monnaie à rendre (en FC)' : 'Monnaie à rendre';
   $('#payDiscTotal').textContent = st.discount ? `− ${fc(st.discount)}` : fc(0);
   for (const l of st.lines) {
     const row = $(`[data-line="${l.p.id}"]`); if (!row) continue;
@@ -159,13 +172,17 @@ function renderPay() {
   $('#proofMsg').classList.toggle('hidden', !proofMissing);
   $('#payGo').disabled = !!st.err || proofMissing;
   $('#payHint').textContent = salePay === 'cash' ? 'Comptez l’argent donné par le client.'
+    : salePay === 'usd' ? 'Comptez les dollars donnés par le client. Vérifiez le taux du jour ; la monnaie se rend en FC.'
     : salePay === 'carte' ? 'Paiement sur le terminal de carte : saisissez le montant payé.'
       : 'Vérifiez le paiement sur le téléphone de l’entreprise : saisissez le montant reçu.';
 }
 function setPay(v) {
+  if ((v === 'usd') !== (salePay === 'usd')) { $('#payReceived').value = ''; receivedTouched = false; } // FC ↔ $ : autre unité
   salePay = v;
+  if (v === 'usd' && !$('#usdRate').value && info.usd_rate_fc) $('#usdRate').value = info.usd_rate_fc; // dernier taux, à changer s'il a bougé
+  if (v === 'usd') { renderPay(); if (!$('#usdRate').value) $('#usdRate').focus(); else $('#payReceived').focus(); return; }
   // Mobile Money / carte : le client paie le montant exact (modifiable en cas de trop-perçu).
-  if (v !== 'cash' && !receivedTouched) $('#payReceived').value = payState().total;
+  if (!['cash', 'usd'].includes(v) && !receivedTouched) $('#payReceived').value = payState().total;
   renderPay();
 }
 // Ouvre l'écran de paiement (après un scan, ou avec « Encaisser »). Remise et moyen de paiement sont gardés
@@ -173,7 +190,7 @@ function setPay(v) {
 let payOpenForCart = false;
 function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
-  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
+  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; $('#usdRate').value = info.usd_rate_fc || ''; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
     return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
       <div class="tiny" data-disc></div></span>
@@ -197,6 +214,7 @@ $('#payLines').addEventListener('input', (e) => {
 });
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
 $('#payPhone').oninput = () => renderPay();
+$('#usdRate').oninput = () => renderPay();
 dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
 $('#payForm').onsubmit = run(async (e) => {
   e.preventDefault();
@@ -205,7 +223,8 @@ $('#payForm').onsubmit = run(async (e) => {
   if (mobile && (!proofBlob || $('#payPhone').value.replace(/\D/g, '').length < 9)) return renderPay(); // règle de l'entreprise : preuve + téléphone
   $('#payGo').disabled = true;
   try {
-    const body = { pay_method: salePay, amount_received_fc: st.received, payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
+    const body = { pay_method: salePay, amount_received_fc: st.received,
+      ...(st.isUsd ? { usd_rate_fc: st.rate, received_usd: st.receivedUsd } : {}), payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
       items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) };
     let s;
     if (mobile) {
@@ -214,7 +233,7 @@ $('#payForm').onsubmit = run(async (e) => {
     } else s = await A('/sales', { method: 'POST', body });
     dlg.close();
     window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
-    toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
+    toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.currency === 'USD' ? ` · payé ${usd(s.received_usd)}` : ''}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
     cart.clear(); pcts.clear(); proofBlob = null; payOpenForCart = false; await load(); renderCatalog(); renderCart();
   } finally { $('#payGo').disabled = false; }
 });
@@ -329,12 +348,14 @@ $('#box').onsubmit = run(async (e) => {
 
 // ---------------- Caisse ----------------
 function renderCash() {
-  const by = (m) => info.cash.filter((c) => (m === 'cash' ? c.method === 'cash' : c.method !== 'cash')).reduce((s, c) => s + c.total, 0);
-  const KIND = { port: 'Envois', vente: 'Ventes', marchandise: 'Marchandise (pour commerçants)' };
+  const by = (m) => info.cash.filter((c) => (m === 'cash' ? c.method === 'cash' : !['cash', 'usd'].includes(c.method))).reduce((s, c) => s + c.total, 0);
+  const dollars = info.cash.filter((c) => c.method === 'usd').reduce((s, c) => s + (c.usd || 0), 0);
+  const KIND = { port: 'Envois', vente: 'Ventes', marchandise: 'Marchandise (pour commerçants)', monnaie: 'Monnaie rendue en FC (ventes en $)' };
   $('#cashSummary').innerHTML = `<div class="grid">
-    <div class="kpi"><div class="label">Cash attendu dans la caisse</div><div class="v">${fc(by('cash'))}</div></div>
+    <div class="kpi"><div class="label">Cash FC attendu dans la caisse</div><div class="v">${fc(by('cash'))}</div><div class="tiny muted">Espèces FC reçues − monnaie FC rendue (y compris pour les ventes en $)</div></div>
+    <div class="kpi"><div class="label">Dollars dans la caisse</div><div class="v">${usd(dollars)}</div></div>
     <div class="kpi"><div class="label">Reçu en Mobile Money</div><div class="v">${fc(by('mobile'))}</div></div></div>
-    <table style="margin-top:12px"><tbody>${info.cash.map((c) => `<tr><td>${esc(KIND[c.kind] || c.kind)}</td><td>${esc(PAY[c.method])}</td><td>${fc(c.total)}</td></tr>`).join('')}</tbody></table>`;
+    <table style="margin-top:12px"><tbody>${info.cash.map((c) => `<tr><td>${esc(KIND[c.kind] || c.kind)}</td><td>${esc(PAY[c.method])}</td><td>${c.method === 'usd' ? `${usd(c.usd)} <span class="tiny muted">(${fc(c.total)})</span>` : fc(c.total)}</td></tr>`).join('')}</tbody></table>`;
   $('#sales').innerHTML = info.sales_today.map((s) => `<li><a href="${q(`/api/agency/sales/${s.id}/recu`)}" target="_blank" rel="noopener">Reçu ${receiptNo(s.id)}</a> · ${fc(s.total_fc)} · ${esc(PAY[s.pay_method])} · ${when(s.created_at)}</li>`).join('') || '<li class="muted">Aucune vente</li>';
 }
 $('#saleSearch').onsubmit = run(async (e) => {

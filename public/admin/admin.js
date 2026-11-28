@@ -1,4 +1,4 @@
-import { $, $$, api, esc, fc, when, toast, run, badge, requireLogin, logout, PAY, PAY_STATE, KIN, fillCommunes, heatMap, heatLegend, quoteLines, addTiles, scanCode, SELLER_KEY, pills } from '/assets/app.js';
+import { $, $$, api, esc, fc, when, toast, run, badge, requireLogin, logout, PAY, PAY_STATE, KIN, fillCommunes, heatMap, heatLegend, quoteLines, addTiles, scanCode, SELLER_KEY, pills, usd } from '/assets/app.js';
 
 // Mode vendeur : le back-office n'affiche plus que la vente au comptoir ; retour avec le code PIN.
 const SELLER_AGENCY = 'fx_seller_agency';
@@ -342,17 +342,17 @@ const pages = {
         ${po.due.map((d) => `<tr><td>${esc(d.name)}</td><td class="small">${esc(PAY[d.payout_operator] || d.payout_operator || '')} · ${esc(d.payout_number || '')}</td>
           <td>${d.shipments}</td><td><strong>${fc(d.amount_fc)}</strong></td><td class="small">${when(d.oldest)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Rien à reverser.</td></tr>'}
         </tbody></table></div>
-      <div class="card scroll"><h2>Argent à récupérer</h2><table><thead><tr><th>Qui</th><th>Cash attendu</th><th>Mobile Money</th><th>Colis</th><th>Cash rendu</th><th></th></tr></thead><tbody>
-      ${c.open.map((o) => `<tr><td><strong>${esc(o.name)}</strong><div class="tiny muted">${o.holder_type}</div></td><td>${fc(o.cash_fc)}</td><td>${fc(o.mobile_fc)}</td><td>${o.shipments}</td>
+      <div class="card scroll"><h2>Argent à récupérer</h2><table><thead><tr><th>Qui</th><th>Cash FC attendu</th><th>Dollars</th><th>Mobile Money</th><th>Colis</th><th>Cash rendu</th><th></th></tr></thead><tbody>
+      ${c.open.map((o) => `<tr><td><strong>${esc(o.name)}</strong><div class="tiny muted">${o.holder_type}</div></td><td>${fc(o.cash_fc)}</td><td>${o.usd ? usd(o.usd) : '—'}</td><td>${fc(o.mobile_fc)}</td><td>${o.shipments}</td>
         <td><input type="number" min="0" step="100" value="${o.cash_fc}" id="g-${o.holder_type}-${o.holder_id}" style="width:140px"></td>
-        <td><button class="blue" data-close-cash="${o.holder_type}:${o.holder_id}">Valider la remise</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Tout est remis.</td></tr>'}
+        <td><button class="blue" data-close-cash="${o.holder_type}:${o.holder_id}">Valider la remise</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Tout est remis.</td></tr>'}
       </tbody></table></div>
       <div class="card scroll"><h2>Part des livreurs aujourd'hui</h2><table><thead><tr><th>Livreur</th><th>Type</th><th>Livrés</th><th>Prix des livraisons</th><th>Part du livreur</th></tr></thead><tbody>
       ${c.drivers.map((d) => `<tr><td>${esc(d.name)}</td><td>${KIND[d.driver_kind] || ''} · ${d.share_pct} %</td><td>${d.delivered}</td><td>${fc(d.port_fc)}</td><td><strong>${fc(d.share_fc)}</strong></td></tr>`).join('')}
       </tbody></table></div>
-      <div class="card scroll"><h2>Remises validées aujourd'hui</h2><table><thead><tr><th>Qui</th><th>Attendu</th><th>Rendu</th><th>Écart</th><th>Mobile Money</th><th>Note</th></tr></thead><tbody>
+      <div class="card scroll"><h2>Remises validées aujourd'hui</h2><table><thead><tr><th>Qui</th><th>Attendu</th><th>Rendu</th><th>Écart</th><th>Dollars</th><th>Mobile Money</th><th>Note</th></tr></thead><tbody>
       ${c.closings.map((x) => `<tr><td>${esc(x.name)}</td><td>${fc(x.expected_cash_fc)}</td><td>${fc(x.given_cash_fc)}</td>
-        <td>${x.gap_fc ? badge('echec', fc(x.gap_fc)) : badge('livre', 'OK')}</td><td>${fc(x.mobile_fc)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune</td></tr>'}
+        <td>${x.gap_fc ? badge('echec', fc(x.gap_fc)) : badge('livre', 'OK')}</td><td>${x.usd_received ? usd(x.usd_received) : '—'}</td><td>${fc(x.mobile_fc)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune</td></tr>'}
       </tbody></table></div></div>`;
     view.onclick = run(async (e) => {
       const b = e.target.closest('[data-close-cash]'); if (!b) return;
@@ -580,7 +580,7 @@ const pages = {
       page = r.page;
       $('#hRows').innerHTML = r.rows.map((s) => `<tr><td><a class="mono" href="/api/agency/sales/${s.id}/recu?agency_id=${s.agency_id}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a><div class="tiny muted">${esc(s.agency_name)}</div></td>
         <td class="small">${when(s.created_at)}</td><td class="small">${esc(s.seller || '—')}</td><td class="small">${esc(s.products || '')}</td>
-        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}</td>
+        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}${s.currency === 'USD' ? `<div><span class="badge b-warn">$</span> apporté ${usd(s.received_usd)}</div><div class="tiny muted">taux ${fc(s.rate_fc)} · monnaie ${fc(s.change_fc ?? 0)}</div>` : ''}</td>
         <td class="small mono">${esc(s.payment_ref || '—')}${s.payer_phone ? `<div class="tiny">${esc(s.payer_phone)}</div>` : ['mpesa', 'orange', 'airtel'].includes(s.pay_method) ? '<div class="tiny" style="color:var(--bad)">téléphone manquant</div>' : ''}</td>
         <td>${s.has_proof ? `<button type="button" class="ghost" data-proof="${s.id}" data-no="${esc(s.receipt_no)}" style="height:auto;padding:0" aria-label="Voir la preuve ${esc(s.receipt_no)}"><img class="thumb" src="/api/admin/sales/${s.id}/proof" alt="" loading="lazy"></button>`
           : s.proof_missing ? '<span class="badge b-bad">PREUVE MANQUANTE</span>' : '<span class="tiny muted">—</span>'}</td></tr>`).join('')

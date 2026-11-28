@@ -6,7 +6,7 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
-import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType } from '../pos.js';
+import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType, usdCheckout } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
 import path from 'node:path';
@@ -48,13 +48,14 @@ r.get('/info', (req, res) => {
       .map((s) => ({ ...s, due: amountDue(s).total })),
     deposited: db.prepare(`SELECT tracking, recipient_name, to_commune, created_at FROM shipments
       WHERE agency_id = ? AND status = 'en_agence' ORDER BY id`).all(a.id),
-    cash: db.prepare(`SELECT method, kind, SUM(amount_fc) total FROM cash WHERE holder_type = 'agence' AND holder_id = ? AND closing_id IS NULL
+    cash: db.prepare(`SELECT method, kind, SUM(amount_fc) total, ROUND(SUM(COALESCE(amount_usd,0)), 2) usd FROM cash WHERE holder_type = 'agence' AND holder_id = ? AND closing_id IS NULL
       GROUP BY method, kind`).all(a.id),
     sales_today: db.prepare(`SELECT id, total_fc, pay_method, created_at FROM sales WHERE agency_id = ? AND date(created_at) = date('now') ORDER BY id DESC`).all(a.id),
     // Ajout rapide : les articles les plus vendus ici ces 30 derniers jours.
     frequent: db.prepare(`SELECT i.product_id id, SUM(i.qty) n FROM sale_items i JOIN sales x ON x.id = i.sale_id JOIN products p ON p.id = i.product_id
       WHERE x.agency_id = ? AND x.created_at >= datetime('now','-30 day') AND p.active = 1 GROUP BY i.product_id ORDER BY n DESC LIMIT 6`).all(a.id).map((x) => x.id),
-    mailboxes: db.prepare('SELECT * FROM mailboxes WHERE agency_id = ? ORDER BY number').all(a.id)
+    mailboxes: db.prepare('SELECT * FROM mailboxes WHERE agency_id = ? ORDER BY number').all(a.id),
+    usd_rate_fc: Number(setting('usd_rate_fc', 0)) || null, // dernier taux du jour tapé à la caisse
   });
 });
 
@@ -124,23 +125,39 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
       subtotal += l.gross; discount += l.discount;
       return { p, qty, ...l };
     });
-    const c = checkout({ subtotal, discount, method: req.body.pay_method, received: req.body.amount_received_fc });
+    const usd = req.body.pay_method === 'usd';
+    const total = subtotal - discount;
+    // En $ : le montant reçu en FC = dollars apportés × taux ; la monnaie est rendue en FC.
+    const u = usd ? usdCheckout({ total, rate: req.body.usd_rate_fc, receivedUsd: req.body.received_usd }) : null;
+    const c = checkout({ subtotal, discount, method: req.body.pay_method, received: usd ? u.receivedFc : req.body.amount_received_fc });
     const sid = db.prepare(`INSERT INTO sales (agency_id, user_id, total_fc, pay_method, discount_fc, amount_received_fc, change_fc)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(req.agency.id, req.user.id, c.total, req.body.pay_method, c.discount, c.received, c.change).lastInsertRowid;
     for (const l of lines) {
       db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc, discount_pct, discount_fc) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(sid, l.p.id, l.qty, l.p.price_fc, Math.round(Number(l.p.purchase_price_fc) || 0), l.pct, l.discount);
     }
-    // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
-    db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
-      .run(req.agency.id, sid, req.body.pay_method, c.total);
+    if (usd) {
+      // Les dollars entrent dans la caisse $ ; la monnaie sort de la caisse FC.
+      db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc, amount_usd) VALUES ('agence', ?, ?, 'vente', 'usd', ?, ?)`)
+        .run(req.agency.id, sid, u.receivedFc, u.receivedUsd);
+      if (u.changeFc) db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'monnaie', 'cash', ?)`)
+        .run(req.agency.id, sid, -u.changeFc);
+      db.prepare('UPDATE sales SET currency = ?, received_usd = ?, rate_fc = ? WHERE id = ?').run('USD', u.receivedUsd, u.rate, sid);
+      // Le taux tapé devient le nouveau taux enregistré.
+      db.prepare("INSERT INTO settings (key, value) VALUES ('usd_rate_fc', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(u.rate));
+    } else {
+      // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
+      db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
+        .run(req.agency.id, sid, req.body.pay_method, c.total);
+    }
     let proof = null;
     if (file && mobile) { // photo rangée sous le numéro de la vente
       proof = `${String(sid).padStart(6, '0')}.${proofType}`;
       fs.renameSync(file.path, path.join(PROOF_DIR, proof));
     }
     db.prepare('UPDATE sales SET payment_ref = ?, payment_proof = ?, payer_phone = ? WHERE id = ?').run(mobile ? ref : null, proof, mobile ? payer : null, sid);
-    return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change, proof: !!proof };
+    return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change, proof: !!proof,
+      ...(usd ? { currency: 'USD', received_usd: u.receivedUsd, rate_fc: u.rate, total_usd: u.totalUsd } : { currency: 'FC' }) };
   })();
   if (file && !sale.proof) fs.unlink(file.path, () => {}); // espèces / carte : pas de photo gardée
   res.status(201).json(sale);
@@ -166,7 +183,7 @@ export function searchSales({ q, from, to, agency_id, page = 1, proof }) {
   const W = where.length ? 'WHERE ' + where.join(' AND ') : '';
   const total = db.prepare(`SELECT COUNT(*) n FROM sales x ${W}`).get(p).n;
   const per = 50, pages = Math.max(1, Math.ceil(total / per)), pg = Math.min(pages, Math.max(1, Math.round(Number(page) || 1)));
-  const rows = db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.discount_fc, x.pay_method, x.payment_ref, x.payer_phone, x.created_at, u.name seller,
+  const rows = db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.discount_fc, x.pay_method, x.payment_ref, x.payer_phone, x.currency, x.received_usd, x.rate_fc, x.change_fc, x.created_at, u.name seller,
     x.payment_proof IS NOT NULL has_proof,
     (SELECT GROUP_CONCAT(i.qty || ' × ' || pr.name, ', ') FROM sale_items i JOIN products pr ON pr.id = i.product_id WHERE i.sale_id = x.id) products
     FROM sales x JOIN agencies a ON a.id = x.agency_id LEFT JOIN users u ON u.id = x.user_id ${W} ORDER BY x.id DESC LIMIT ${per} OFFSET ${(pg - 1) * per}`).all(p)
@@ -175,19 +192,20 @@ export function searchSales({ q, from, to, agency_id, page = 1, proof }) {
 }
 
 // Reçu imprimable 72 mm : partage, impression / PDF, nouvelle vente.
-const PAY_LABEL = { cash: 'Espèces', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'Carte bancaire' };
+const PAY_LABEL = { cash: 'Espèces', usd: 'Dollars ($)', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'Carte bancaire' };
 r.get('/sales/:id/recu', (req, res) => {
   const s = db.prepare('SELECT * FROM sales WHERE id = ? AND agency_id = ?').get(req.params.id, req.agency.id) || fail(404, 'Vente introuvable');
   const items = db.prepare('SELECT i.*, p.name FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id = ?').all(s.id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fc = (n) => `${Number(n || 0).toLocaleString('fr-FR')} FC`;
+  const usd = (n) => `${Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
   const pctTxt = (n) => Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
   const no = receiptNo(s.id), company = setting('company_name', 'Fenix Delivery');
   const subtotal = items.reduce((t, i) => t + i.qty * i.unit_price_fc, 0);
   const received = s.amount_received_fc ?? s.total_fc;
   const addr = setting('company_address', ''), phone = setting('company_phone', '');
   const when = new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { timeZone: 'Africa/Kinshasa', dateStyle: 'short', timeStyle: 'short' });
-  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})\nMerci de votre achat !`;
+  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})${s.currency === 'USD' ? `\nPayé en $ : apporté ${usd(s.received_usd)}, taux 1 $ = ${fc(s.rate_fc)}, monnaie ${fc(s.change_fc)}` : ''}\nMerci de votre achat !`;
   const back = req.user.role === 'admin' ? `/agence/?agency_id=${req.agency.id}#vente` : '/agence/#vente';
   res.type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reçu ${esc(no)}</title><link rel="stylesheet" href="/assets/label.css"></head><body>
@@ -201,8 +219,10 @@ ${i.discount_fc ? `<div class="line r-disc"><span>Remise ${pctTxt(i.discount_pct
 <hr><div class="line"><span>Sous-total</span><span>${fc(subtotal)}</span></div>
 <div class="line"><span>Remise totale</span><span>${s.discount_fc ? '− ' + fc(s.discount_fc) : fc(0)}</span></div>
 <div class="line r-total"><b>Total</b><b>${fc(s.total_fc)}</b></div>
-<div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>
-<div class="line"><span>Monnaie rendue</span><span>${fc(s.change_fc)}</span></div>
+${s.currency === 'USD' ? `<div class="line"><b>Payé en $</b><span>Taux : 1 $ = ${fc(s.rate_fc)}</span></div>
+<div class="line"><span>Total en $</span><span>${usd(Math.ceil((s.total_fc / s.rate_fc) * 100) / 100)}</span></div>
+<div class="line"><span>Apporté</span><span>${usd(s.received_usd)} (${fc(received)})</span></div>` : `<div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>`}
+<div class="line"><span>Monnaie rendue${s.currency === 'USD' ? ' (en FC)' : ''}</span><span>${fc(s.change_fc)}</span></div>
 <div class="line"><span>Payé par</span><span>${esc(PAY_LABEL[s.pay_method] || s.pay_method)}</span></div>
 ${s.payment_ref ? `<div class="line"><span>Référence</span><span>${esc(s.payment_ref)}</span></div>` : ''}
 ${s.payment_proof ? '<div class="line"><span>Preuve de paiement</span><span>Preuve jointe</span></div>' : ''}

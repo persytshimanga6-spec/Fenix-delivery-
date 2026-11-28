@@ -246,5 +246,11 @@ addColumn('sale_items', 'discount_fc', 'INTEGER NOT NULL DEFAULT 0');
 // Règle de l'entreprise : chaque paiement Mobile Money est prouvé par la photo de la notification (fichier interne).
 addColumn('sales', 'payment_ref', 'TEXT');
 addColumn('sales', 'payment_proof', 'TEXT');
-addColumn('sales', 'payer_phone', 'TEXT'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
+addColumn('sales', 'payer_phone', 'TEXT');
+// Paiement en dollars au comptoir : taux du jour tapé à la caisse, monnaie rendue en FC.
+addColumn('sales', 'currency', "TEXT NOT NULL DEFAULT 'FC'");   // FC | USD
+addColumn('sales', 'received_usd', 'REAL');                     // dollars apportés par le client
+addColumn('sales', 'rate_fc', 'INTEGER');                       // taux utilisé : 1 $ = rate_fc FC
+addColumn('cash', 'amount_usd', 'REAL');                        // dollars entrés dans la caisse
+addColumn('closings', 'usd_received', 'REAL NOT NULL DEFAULT 0'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');

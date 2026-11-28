@@ -198,6 +198,35 @@ try {
     assert.match(await page.textContent('#hRows'), /Aucune vente trouvée/);
   });
 
+  await check('paiement en dollars : taux du jour demandé à la caisse, total en $ et FC, monnaie en FC, reçu « Payé en $ »', async () => {
+    await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#codeIn');
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payMethod [data-v=usd]');
+    assert.ok(await page.locator('#usdBox:not(.hidden)').count());
+    assert.equal(await page.inputValue('#usdRate'), ''); // aucun taux encore enregistré : à taper
+    assert.ok(await page.locator('#payGo').isDisabled());
+    assert.match(await page.textContent('#payErr'), /taux du jour/);
+    await page.fill('#usdRate', '2800');
+    const m = async (sel) => (await page.textContent(sel)).replace(/[\u202f\u00a0]/g, ' ');
+    assert.equal(await m('#usdTotal'), '0,90 $ · 2 500 FC'); // le total en $ ET en FC
+    assert.equal(await page.textContent('#payRecLabel'), 'Montant apporté par le client ($)');
+    await page.fill('#payReceived', '0.5'); assert.ok(await page.locator('#payGo').isDisabled());
+    await page.fill('#payReceived', '1');
+    assert.equal(await m('#payChange'), '300 FC'); assert.equal(await page.textContent('#payChangeLabel'), 'Monnaie à rendre (en FC)');
+    await shot('pos-11-paiement-dollars');
+    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
+    await popup.waitForLoadState();
+    const recu = (await popup.textContent('body')).replace(/[\u202f\u00a0]/g, ' ');
+    for (const t of ['Payé en $', 'Taux : 1 $ = 2 800 FC', 'Apporté', '1,00 $ (2 800 FC)', 'Monnaie rendue (en FC)', '300 FC']) assert.ok(recu.includes(t), t);
+    await popup.close();
+    // la fois suivante, le taux est déjà rempli (dernier taux)
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payMethod [data-v=usd]'); assert.equal(await page.inputValue('#usdRate'), '2800');
+    await page.click('#payDlg [data-cancel]');
+    await page.goto(`${base}/admin/#ventes`); await page.waitForSelector('#hRows tr');
+    assert.match((await page.textContent('#hRows')).replace(/[\u202f\u00a0]/g, ' '), /apporté 1,00 \$/);
+  });
+
   await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {
     await page.goto(`${base}/admin/`); await page.waitForSelector('#sellerBtn:not([disabled])');
     await page.click('#sellerBtn');
@@ -216,11 +245,11 @@ try {
     assert.match(await page.textContent('#hRows'), /#000001/);
     await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
     const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
-    assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*2 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa) − 3 × 1 500
+    assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*3 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa + 2 500 en $) − 4 × 1 500
     // Par produit : trié par recettes, bénéfice = recettes − coût
     const rows = await page.$$eval('#byProduct tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.replace(/[\u202f\u00a0]/g, ' ').trim())));
     assert.ok(rows.length >= 1);
-    assert.deepEqual(rows[0], ['Biscuits crackers', '3', '6 500 FC', '4 500 FC', '2 000 FC', '9']);
+    assert.deepEqual(rows[0], ['Biscuits crackers', '4', '9 000 FC', '6 000 FC', '3 000 FC', '8']);
     const n = (t) => Number(t.replace(/\D/g, ''));
     for (let i = 1; i < rows.length; i++) assert.ok(n(rows[i - 1][2]) >= n(rows[i][2]));
     await page.click('#rp [data-v=week]'); await page.waitForFunction(() => /sur 7 jours/.test(document.querySelector('#rOut').textContent));

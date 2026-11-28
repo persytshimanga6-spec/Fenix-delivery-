@@ -10,7 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-pos-'));
 Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
 const { startOffMock } = await import('./off-mock.js');
 const off = await startOffMock();
-const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg, offProduct, priceLine } = await import('../src/pos.js');
+const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg, offProduct, priceLine, usdCheckout } = await import('../src/pos.js');
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ✓ ${name}`); };
@@ -44,6 +44,14 @@ try {
     throws(() => priceLine({ qty: 1, price: 1000, pct: 120, name: 'Spray' }), 400, /120 % impossible pour « Spray » : maximum 100 %/);
     throws(() => priceLine({ qty: 1, price: 1000, pct: -5 }), 400, /négatif/);
     throws(() => priceLine({ qty: 1, price: 1000, pct: 'abc' }), 400, /Remise invalide/);
+  });
+  await check('dollars : total 140 000 FC, taux 2 800 → 50,00 $ ; apporté 100 $ → monnaie 140 000 FC', () => {
+    assert.deepEqual(usdCheckout({ total: 140000, rate: 2800, receivedUsd: 100 }), { rate: 2800, receivedUsd: 100, receivedFc: 280000, totalUsd: 50, changeFc: 140000 });
+    assert.equal(usdCheckout({ total: 140000, rate: 2800, receivedUsd: 50 }).changeFc, 0);
+    assert.equal(usdCheckout({ total: 10000, rate: 2850, receivedUsd: 5 }).totalUsd, 3.51); // arrondi au cent supérieur
+    throws(() => usdCheckout({ total: 140000, rate: 2800, receivedUsd: 49.99 }), 400, /insuffisant/);
+    throws(() => usdCheckout({ total: 140000, rate: '', receivedUsd: 100 }), 400, /Taux du jour obligatoire/);
+    throws(() => usdCheckout({ total: 140000, rate: 2800, receivedUsd: 0 }), 400, /apporté en \$ obligatoire/);
   });
   await check('n° de reçu #000001, recherche par n° ou par date', () => {
     assert.equal(receiptNo(1), '#000001'); assert.equal(receiptNo(1234567), '#1234567');
@@ -286,6 +294,40 @@ try {
       assert.equal(miss.total, 1); assert.ok(miss.rows.every((r) => ['mpesa', 'orange', 'airtel'].includes(r.pay_method) && r.proof_missing));
       assert.ok(all.rows.some((r) => r.pay_method === 'cash' && !r.proof_missing));
       db.prepare('DELETE FROM sales WHERE id = ?').run(miss.rows[0].id);
+    });
+    console.log('Caisse : paiement en dollars');
+    await check('vente en $ : taux tapé à la caisse, monnaie en FC, enregistrée, caisse FC du soir = espèces FC − monnaie FC', async () => {
+      const tel = await admin.ok('POST', '/api/admin/products', { name: 'Téléphone Itel', category: 'Fournitures', price_fc: 140000, purchase_price_fc: 100000, initial_qty: 3, agency_id: agencyId });
+      const info0 = await agent.ok('GET', '/api/agency/info');
+      assert.equal(info0.usd_rate_fc, null); // aucun taux encore enregistré
+      const cashFc = (inf) => inf.cash.filter((c) => c.method === 'cash').reduce((t, c) => t + c.total, 0);
+      const before = cashFc(info0);
+      const noRate = await agent.call('POST', '/api/agency/sales', { pay_method: 'usd', received_usd: 100, items: [{ product_id: tel.id, qty: 1 }] });
+      assert.equal(noRate.status, 400); assert.match(noRate.data.error, /Taux du jour obligatoire/);
+      const short = await agent.call('POST', '/api/agency/sales', { pay_method: 'usd', usd_rate_fc: 2800, received_usd: 40, items: [{ product_id: tel.id, qty: 1 }] });
+      assert.equal(short.status, 400); assert.match(short.data.error, /insuffisant/);
+      const s = await agent.ok('POST', '/api/agency/sales', { pay_method: 'usd', usd_rate_fc: 2800, received_usd: 100, items: [{ product_id: tel.id, qty: 1 }] });
+      assert.deepEqual([s.total_fc, s.currency, s.received_usd, s.rate_fc, s.total_usd, s.change_fc, s.amount_received_fc], [140000, 'USD', 100, 2800, 50, 140000, 280000]);
+      const { db } = await import('../src/db.js');
+      const row = db.prepare('SELECT total_fc, currency, received_usd, rate_fc, change_fc FROM sales WHERE id = ?').get(s.id);
+      assert.deepEqual(row, { total_fc: 140000, currency: 'USD', received_usd: 100, rate_fc: 2800, change_fc: 140000 });
+      const info1 = await agent.ok('GET', '/api/agency/info');
+      assert.equal(info1.usd_rate_fc, 2800); // le taux tapé devient le taux enregistré
+      assert.equal(cashFc(info1), before - 140000); // la monnaie FC sort de la caisse FC
+      assert.equal(info1.cash.filter((c) => c.method === 'usd').reduce((t, c) => t + c.usd, 0), 100);
+      assert.equal(info1.products.find((p) => p.id === tel.id).qty, 2);
+      // reçu : « Payé en $ », « Apporté : 100,00 $ », monnaie en FC
+      const recu = (await agent.call('GET', `/api/agency/sales/${s.id}/recu`)).data.replace(/[\u202f\u00a0]/g, ' ');
+      for (const t of ['Payé en $', 'Taux : 1 $ = 2 800 FC', 'Total en $', '50,00 $', 'Apporté', '100,00 $ (280 000 FC)', 'Monnaie rendue (en FC)', '140 000 FC']) assert.ok(recu.includes(t), t);
+      // historique : « $ » et le montant apporté
+      const h = (await admin.ok('GET', `/api/admin/sales?q=${s.id}`)).rows[0];
+      assert.deepEqual([h.currency, h.received_usd, h.rate_fc, h.change_fc], ['USD', 100, 2800, 140000]);
+      // nouveau taux le lendemain : tapé à la caisse, devient le taux enregistré
+      await agent.ok('POST', '/api/agency/sales', { pay_method: 'usd', usd_rate_fc: 2900, received_usd: 50, items: [{ product_id: tel.id, qty: 1 }] });
+      assert.equal((await agent.ok('GET', '/api/agency/info')).usd_rate_fc, 2900);
+      // caisse du soir : FC attendu tient compte de la monnaie, les dollars sont comptés à part
+      const close = await agent.ok('POST', '/api/agency/close', { given_cash_fc: cashFc(await agent.ok('GET', '/api/agency/info')) });
+      assert.equal(close.gap_fc, 0); assert.equal(close.usd_received, 150);
     });
     console.log('Caisse : photo, mode vendeur');
     await check('photo du produit : enregistrée, visible seulement par le personnel connecté', async () => {

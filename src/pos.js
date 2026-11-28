@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { fail, MOBILE } from './logic.js';
 
-export const POS_METHODS = ['cash', ...MOBILE, 'carte']; // Espèces, M-Pesa, Orange, Airtel, Carte bancaire (terminal externe)
+export const POS_METHODS = ['cash', 'usd', ...MOBILE, 'carte']; // Espèces FC, Dollars ($), M-Pesa, Orange, Airtel, Carte bancaire (terminal externe)
 const int = (v) => Math.round(Number(v) || 0);
 
 /**
@@ -39,6 +39,26 @@ export function priceLine({ qty, price, pct = 0, name }) {
   const gross = Math.round(Number(qty)) * Math.round(Number(price));
   const discount = Math.round((gross * p) / 100);
   return { gross, pct: p, discount, net: gross - discount };
+}
+
+/**
+ * Paiement en dollars : le client apporte des $, la monnaie est rendue en FC.
+ * Ex. total 140 000 FC, taux 2 800 → 50,00 $ ; apporté 100 $ = 280 000 FC → monnaie 140 000 FC.
+ */
+export function usdRate(v) {
+  const n = Math.round(Number(v));
+  if (v === undefined || v === null || v === '' || !Number.isFinite(n) || n <= 0) fail(400, 'Taux du jour obligatoire pour un paiement en $ : 1 $ = … FC');
+  if (n < 100 || n > 100000) fail(400, `Taux du jour invalide : 1 $ = ${n} FC ?`);
+  return n;
+}
+export function usdCheckout({ total, rate, receivedUsd }) {
+  const r = usdRate(rate);
+  const usd = Math.round(Number(receivedUsd) * 100) / 100;
+  if (!Number.isFinite(usd) || usd <= 0) fail(400, 'Montant apporté en $ obligatoire');
+  const receivedFc = Math.round(usd * r);
+  const totalUsd = Math.ceil((total / r) * 100) / 100; // arrondi au cent supérieur
+  if (receivedFc < total) fail(400, `Montant apporté insuffisant : ${usd} $ = ${receivedFc.toLocaleString('fr-FR')} FC pour un total de ${total.toLocaleString('fr-FR')} FC (${totalUsd} $)`);
+  return { rate: r, receivedUsd: usd, receivedFc, totalUsd, changeFc: receivedFc - total };
 }
 
 /** Numéro de reçu affiché : #000001, +1 à chaque vente. */

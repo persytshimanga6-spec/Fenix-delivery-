@@ -1,0 +1,125 @@
+// Test de la caisse au comptoir dans un vrai navigateur (Chrome) : fiche produit, scan (saisie du code), encaissement, reçu, mode vendeur.
+// Ignoré proprement si Chrome ou playwright-core ne sont pas installés.  Variables : PLAYWRIGHT, CHROME, SHOTS (dossier de captures).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const pw = await import(process.env.PLAYWRIGHT || 'playwright-core').catch(() => null);
+const chrome = [process.env.CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => p && fs.existsSync(p));
+if (!pw || !chrome) { console.log('Caisse : test navigateur ignoré (Chrome / playwright-core absents).'); process.exit(0); }
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-uipos-'));
+Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
+const { app } = await import('../src/server.js');
+const server = app.listen(0);
+const base = `http://localhost:${server.address().port}`;
+let passed = 0;
+const check = async (name, fn) => { await fn(); passed++; console.log(`  ✓ ${name}`); };
+const b = await pw.chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+try {
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', (e) => errors.push(e.message));
+  await page.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
+  const shot = (n, p = page) => process.env.SHOTS && p.screenshot({ path: path.join(process.env.SHOTS, `${n}.png`), fullPage: false });
+
+  await page.goto(`${base}/admin/`);
+  await page.fill('input[name=phone]', '0800000000'); await page.fill('input[name=password]', 'admin123');
+  await page.click('#login button[type=submit]');
+  await page.waitForSelector('text=Caisse au comptoir');
+
+  await check('tableau de bord : cartes POS, actions rapides, « Tous les stocks sont à un bon niveau » ou liste du stock bas', async () => {
+    for (const t of ['Nouvelle vente', 'Ajouter un produit', 'Voir les produits', 'Historique des ventes', 'Valeur du stock', 'Transactions aujourd’hui']) assert.ok(await page.locator(`text=${t}`).first().isVisible(), t);
+    assert.ok(await page.locator('text=/Stock bas \\(\\d+\\)/').isVisible());
+    assert.ok(await page.locator('#sellerBtn').isDisabled(), 'mode vendeur désactivé sans PIN');
+    await shot('pos-1-tableau-de-bord');
+  });
+
+  await check('fiche produit dans l’ordre : photo, code-barres (bandeau vert + nom pré-rempli), nom, catégorie, prix, stock, description', async () => {
+    await page.click('[data-newprod]');
+    await page.waitForSelector('#pf');
+    const order = await page.$$eval('#pf > *', (els) => els.map((e) => e.id || e.className || e.tagName));
+    assert.ok(order.indexOf('photo-pick') < order.findIndex((x) => /stack/.test(x)), `photo avant code-barres : ${order}`);
+    await page.fill('#pfCode', '6001087340869'); await page.dispatchEvent('#pfCode', 'change');
+    assert.match(await page.textContent('#pfBan'), /Code-barres : 6001087340869 — Remplissez le nom/);
+    assert.equal(await page.inputValue('#pfName'), 'Article 0869');
+    await page.fill('#pfName', 'Biscuits crackers');
+    await page.fill('[name=category]', 'Fournitures');
+    await page.fill('[name=purchase_price_fc]', '1500'); await page.fill('[name=price_fc]', '2500');
+    await page.fill('[name=initial_qty]', '12'); await page.fill('[name=min_stock]', '3');
+    await page.fill('[name=description]', 'Paquet 200 g');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    await page.setInputFiles('#pfFile', { name: 'crackers.png', mimeType: 'image/png', buffer: png });
+    assert.match(await page.textContent('#pfPickT'), /Changer la photo/);
+    await shot('pos-2-fiche-produit');
+    await page.click('#pf button.primary');
+    await page.waitForSelector('text=Biscuits crackers');
+    assert.ok(await page.locator('text=/Tous les produits \\(\\d+\\)/').isVisible());
+    assert.ok(await page.locator('#pList img.thumb').first().isVisible(), 'photo dans la liste');
+    await shot('pos-3-liste-produits');
+  });
+
+  await check('code PIN vendeur défini dans Tarifs et réglages', async () => {
+    await page.click('[data-go=tarifs]'); await page.waitForSelector('#pinF');
+    await page.fill('#pinF [name=pin]', '2468'); await page.fill('#pinF [name=pin2]', '2468');
+    await page.click('#pinF button'); await page.waitForSelector('.badge.b-ok'); await page.waitForSelector('#sellerBtn:not([disabled])');
+    assert.ok(!(await page.locator('#sellerBtn').isDisabled()));
+  });
+
+  let receipt;
+  await check('caisse : code-barres saisi → « Ajouté » (+1), inconnu → message clair, encaissement remise / reçu / monnaie, reçu ouvert', async () => {
+    await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#codeIn');
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter');
+    await page.waitForSelector('#scanMsg:not(.hidden)');
+    assert.match(await page.textContent('#scanMsg'), /Ajouté : « Biscuits crackers » \(\+1\)/);
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(300);
+    await page.fill('#codeIn', '999'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(300);
+    assert.equal(await page.textContent('#scanMsg'), 'Produit introuvable — vérifiez le code ou ajoutez le produit');
+    assert.match(await page.textContent('#cartTotal'), /5\s000 FC/);
+    await shot('pos-4-caisse-panier');
+    await page.click('#checkout'); await page.waitForSelector('#payDlg[open]');
+    await page.fill('#payDiscount', '500'); await page.fill('#payReceived', '1000');
+    assert.ok(await page.locator('#payGo').isDisabled(), 'bloqué si montant reçu < total');
+    assert.ok(await page.locator('#payChange.bad').count());
+    await page.fill('#payReceived', '10000');
+    assert.match(await page.textContent('#payChange'), /5\s500 FC/);
+    await shot('pos-5-encaissement');
+    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
+    await popup.waitForLoadState();
+    receipt = (await popup.textContent('body')).replace(/[  ]/g, ' ');
+    for (const t of ['#000001', 'Sous-total', '5 000 FC', 'Remise', 'Montant reçu', '10 000 FC', 'Monnaie rendue', '5 500 FC', 'Merci de votre achat !', 'Nouvelle vente', 'Partager']) assert.ok(receipt.includes(t), t);
+    assert.ok(await popup.locator('.r-code svg').isVisible());
+    await shot('pos-6-recu', popup);
+    await popup.close();
+  });
+
+  await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {
+    await page.goto(`${base}/admin/`); await page.waitForSelector('#sellerBtn:not([disabled])');
+    await page.click('#sellerBtn');
+    await page.waitForTimeout(600); if (await page.locator('#sellGo').count()) await page.click('#sellGo');
+    await page.waitForURL(/\/agence\/.*#vente/); await page.waitForSelector('#sellerBadge:not(.hidden)');
+    assert.ok(!(await page.locator('a[href="#envoi"]').isVisible()) && !(await page.locator('a[href="#caisse"]').isVisible()));
+    await page.goto(`${base}/admin/#tarifs`); await page.waitForURL(/\/agence\//); // le back-office renvoie à la caisse
+    await page.click('#adminMode'); await page.fill('#pinForm [name=pin]', '1111'); await page.click('#pinForm button.primary');
+    await page.waitForTimeout(400); assert.match(await page.url(), /\/agence\//);
+    await page.fill('#pinForm [name=pin]', '2468'); await page.click('#pinForm button.primary');
+    await page.waitForURL(/\/admin\//);
+  });
+
+  await check('historique et rapports dans le back-office', async () => {
+    await page.click('[data-go=ventes]'); await page.waitForSelector('#hRows tr');
+    assert.match(await page.textContent('#hRows'), /#000001/);
+    await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
+    const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
+    assert.match(t, /Bénéfice brut/); assert.match(t, /1 500 FC/); // 4 500 − 2 × 1 500
+    await shot('pos-7-rapports');
+  });
+  assert.deepEqual(errors, []);
+  console.log(`Caisse (navigateur) : ${passed} contrôles réussis dans Chrome.`);
+} catch (e) {
+  console.error('\nÉCHEC :', e.message);
+  process.exitCode = 1;
+} finally {
+  await b.close(); server.close(); fs.rmSync(dir, { recursive: true, force: true });
+}

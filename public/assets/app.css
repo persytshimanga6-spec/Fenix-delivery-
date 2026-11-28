@@ -96,3 +96,29 @@ input[type=checkbox],input[type=radio]{accent-color:var(--orange)}
 .heat-label{color:#fff;font:700 12px/20px var(--mono),monospace;text-align:center;text-shadow:0 1px 2px #000}
 .heat-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--ink2)}
 .heat-legend i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+
+/* Caisse au comptoir (POS) : mêmes couleurs Fenix, rien de nouveau */
+.pos-banner{background:var(--ok-bg);color:var(--ok);border:1px solid #2C5A3B;border-radius:10px;padding:10px 12px;font-weight:600}
+.pos-banner.err{background:var(--bad-bg);color:var(--bad);border-color:#7A3030}
+.pos-banner.warn{background:var(--warn-bg);color:var(--warn);border-color:#6A4422}
+.b-ok{background:var(--ok-bg);color:var(--ok);border-color:#2C5A3B}.b-warn{background:var(--warn-bg);color:var(--warn)}.b-bad{background:var(--bad-bg);color:var(--bad)}
+.thumb{width:48px;height:48px;border-radius:10px;object-fit:cover;background:var(--field);border:1px solid var(--line);flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:20px}
+.thumb.sm{width:36px;height:36px;font-size:16px}
+.mono{font-family:var(--mono)}
+.scan-overlay{position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px}
+.scan-card{width:min(440px,100%)}
+.scan-box{background:#000;border-radius:12px;overflow:hidden;min-height:240px}
+.photo-pick{border:2px dashed #53412D;border-radius:14px;background:var(--field);min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;color:var(--ink2);text-align:center;padding:12px;position:relative}
+.photo-pick img{max-height:180px;max-width:100%;border-radius:10px;object-fit:contain}
+.photo-pick .x{position:absolute;top:8px;right:8px;height:34px;width:34px;padding:0;border-radius:50%}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.change{font-family:var(--display);font-size:30px;font-weight:800;color:var(--ok)}
+.change.bad{color:var(--bad)}
+.seller-badge{background:var(--orange);color:var(--blue-dark);border-radius:999px;padding:3px 12px;font-family:var(--mono);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.12em}
+.bars{display:flex;align-items:flex-end;gap:2px;height:180px;border-bottom:1px solid var(--line);padding-top:8px}
+.bars .bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;height:100%;min-width:6px;position:relative;cursor:default}
+.bars .bar i{display:block;background:var(--orange);border-radius:4px 4px 0 0;min-height:0}
+.bars .bar:hover i,.bars .bar:focus i{background:var(--orange-light)}
+.bars .bar .tip{display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);background:var(--night3);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;white-space:nowrap;z-index:2}
+.bars .bar:hover .tip,.bars .bar:focus .tip{display:block}
+.bars-x{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--muted)}

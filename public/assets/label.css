@@ -11,3 +11,14 @@ body{margin:0;font-family:system-ui,sans-serif;color:#000}
 .receipt{width:72mm;margin:4mm auto;font-size:12px;display:flex;flex-direction:column;gap:1mm}
 .receipt .line{display:flex;justify-content:space-between;gap:4mm}
 @media print{.label,.receipt{margin:0}}
+/* Reçu de caisse */
+.receipt hr{border:0;border-top:1px dashed #000;width:100%;margin:1mm 0}
+.receipt .r-company{font-size:15px;text-align:center}
+.receipt .r-total{font-size:15px}
+.receipt .r-thanks{text-align:center;font-weight:700;margin:2mm 0 1mm}
+.receipt .r-code{display:flex;flex-direction:column;align-items:center;gap:1mm}
+.receipt .r-no{font-size:20px;font-weight:800;letter-spacing:.08em}
+.receipt-tools{width:72mm;margin:3mm auto;display:flex;gap:2mm;flex-wrap:wrap;justify-content:center}
+.receipt-tools button,.receipt-tools a{font:600 13px system-ui,sans-serif;padding:8px 12px;border-radius:10px;border:1px solid #F0905A;background:#281D12;color:#F5EDE2;text-decoration:none;cursor:pointer}
+.receipt-tools a.r-new{background:#F0905A;color:#110B06}
+@media print{.noprint{display:none!important}}

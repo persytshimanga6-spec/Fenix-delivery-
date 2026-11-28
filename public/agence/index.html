@@ -23,21 +23,30 @@
 
 <div id="app" class="hidden">
   <header class="top"><div class="wrap">
-    <div class="row" style="gap:8px"><span class="brand" data-company>Fenix Delivery</span><span>·</span><span id="agencyName"></span></div>
+    <div class="row" style="gap:8px"><span class="brand" data-company>Fenix Delivery</span><span>·</span><span id="agencyName"></span><span id="sellerBadge" class="seller-badge hidden">Vendeur</span></div>
     <nav>
       <a href="#vente">Vente</a><a href="#envoi">Nouvel envoi</a><a href="#paiements">Paiements <span id="payCount" class="chip hidden" style="padding:1px 8px;font-size:11px"></span></a><a href="#retrait">Retrait</a><a href="#reception">Réception</a>
-      <a href="#boites">Boîtes postales</a><a href="#caisse">Caisse</a><a href="#" id="out">Déconnexion</a>
+      <a href="#boites">Boîtes postales</a><a href="#caisse">Caisse</a><a href="#" id="out">Déconnexion</a><a href="#" id="adminMode" class="hidden">Mode administrateur</a>
     </nav>
   </div></header>
 
   <main class="wrap">
-    <!-- Vente -->
+    <!-- Vente : scan du code-barres → panier → écran d'encaissement → reçu -->
     <section data-panel="vente" class="grid2" style="align-items:start;grid-template-columns:minmax(0,2fr) minmax(280px,1fr)">
-      <div class="stack"><input id="search" placeholder="Chercher un article ou un service"><div id="catalog" class="stack"></div></div>
+      <div class="stack">
+        <div class="card stack">
+          <div class="label">Scanner un code-barres</div>
+          <button class="primary big" id="scanBtn" type="button">Scanner un code-barres</button>
+          <form id="codeForm" class="row" style="flex-wrap:nowrap"><input id="codeIn" placeholder="Saisir le code-barres" inputmode="numeric" autocomplete="off" style="flex:1"><button class="blue">Ajouter</button></form>
+          <div id="scanMsg" class="pos-banner hidden" role="status"></div>
+          <div class="pills" id="quick"></div>
+        </div>
+        <input id="search" placeholder="Chercher un article ou un service"><div id="catalog" class="stack"></div>
+      </div>
       <div class="card stack" style="position:sticky;top:12px">
-        <h2>Panier</h2><div id="cart" class="small"></div>
+        <div class="spread"><h2 style="margin:0">Panier</h2><button type="button" id="clearCart" class="ghost small">Vider le panier</button></div>
+        <div id="cart" class="small"></div>
         <div class="spread"><span>Total</span><strong id="cartTotal" style="font-size:22px">0 FC</strong></div>
-        <div class="pills" id="salePay"></div>
         <button class="primary big" id="checkout">Encaisser</button>
       </div>
     </section>
@@ -131,9 +140,32 @@
         <button class="blue big">Clôturer la caisse</button>
       </form>
       <div class="card"><h2>Ventes du jour</h2><ul id="sales" class="small"></ul></div>
+      <div class="card stack"><h2 style="margin:0">Chercher une vente</h2>
+        <form id="saleSearch" class="row" style="flex-wrap:nowrap"><input name="q" placeholder="N° de reçu (#000012) ou date (28/11/2026)" style="flex:1"><button class="blue">Chercher</button></form>
+        <div class="scroll"><table><thead><tr><th>Reçu</th><th>Date</th><th>Total</th><th>Paiement</th></tr></thead><tbody id="saleRows"></tbody></table></div></div>
     </section>
   </main>
 </div>
+<!-- Encaissement : remise, montant reçu, monnaie à rendre -->
+<dialog id="payDlg" aria-labelledby="payTitle"><form id="payForm" class="card stack" method="dialog">
+  <div class="spread"><h2 id="payTitle" style="margin:0">Encaissement</h2><button type="button" data-cancel aria-label="Fermer">×</button></div>
+  <div id="payLines" class="small"></div>
+  <div class="spread"><span>Sous-total</span><strong id="paySub"></strong></div>
+  <label class="f">Remise (FC)<input id="payDiscount" type="number" min="0" step="1" value="0" inputmode="numeric"></label>
+  <div class="spread"><span class="label" style="font-size:13px">Total</span><strong id="payTotal" style="font-size:26px"></strong></div>
+  <div class="label">Moyen de paiement</div><div class="pills" id="payMethod"></div>
+  <p id="payHint" class="tiny muted" style="margin:0"></p>
+  <label class="f">Montant reçu (FC)<input id="payReceived" type="number" min="0" step="1" inputmode="numeric" required></label>
+  <div class="spread"><span>Monnaie à rendre</span><span id="payChange" class="change">0 FC</span></div>
+  <div id="payErr" class="pos-banner err hidden" role="alert"></div>
+  <button class="primary big" id="payGo" type="submit">Encaisser</button>
+</form></dialog>
+<dialog id="pinDlg"><form id="pinForm" class="card stack" method="dialog">
+  <h2 style="margin:0">Retour au mode administrateur</h2>
+  <label class="f">Code PIN (4 chiffres)<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" required autocomplete="off" style="font-size:24px;letter-spacing:.3em"></label>
+  <div class="row"><button class="primary">Valider</button><button type="button" data-cancel>Annuler</button></div>
+</form></dialog>
+<script src="/vendor/html5-qrcode/html5-qrcode.min.js"></script>
 <script src="/vendor/leaflet/leaflet.js"></script>
 <script type="module" src="/agence/agence.js"></script>
 </body>

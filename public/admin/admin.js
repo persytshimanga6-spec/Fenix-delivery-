@@ -1,4 +1,10 @@
-import { $, $$, api, esc, fc, when, toast, run, badge, requireLogin, logout, PAY, PAY_STATE, KIN, fillCommunes, heatMap, heatLegend, quoteLines, addTiles } from '/assets/app.js';
+import { $, $$, api, esc, fc, when, toast, run, badge, requireLogin, logout, PAY, PAY_STATE, KIN, fillCommunes, heatMap, heatLegend, quoteLines, addTiles, scanCode, SELLER_KEY, pills } from '/assets/app.js';
+
+// Mode vendeur : le back-office n'affiche plus que la vente au comptoir ; retour avec le code PIN.
+const SELLER_AGENCY = 'fx_seller_agency';
+try {
+  if (localStorage.getItem(SELLER_KEY) === '1') location.replace(`/agence/?agency_id=${encodeURIComponent(localStorage.getItem(SELLER_AGENCY) || '')}#vente`);
+} catch { /* stockage indisponible */ }
 
 const cfg = await api('/api/config');
 $$('[data-company]').forEach((e) => (e.textContent = cfg.company));
@@ -11,6 +17,105 @@ const driverOptions = (sel) => `<option value="">Choisir un livreur</option>` + 
 const AGENCY_KIND = { agence: 'Agence', relais: 'Point relais', franchise: 'Franchise' };
 
 const KIND = { salarie: 'Salarié', independant: 'Indépendant' };
+
+// ---------------- Caisse au comptoir : tableau de bord et fiche produit ----------------
+let openNewProduct = false;
+function posDashboard(d) {
+  const low = d.low_stock || [];
+  return `<div class="card stack"><div class="spread"><h2 style="margin:0">Caisse au comptoir</h2><span class="small muted">Ventes en agence, stock et argent</span></div>
+    <div class="row"><a class="btn primary" href="/agence/#vente">Nouvelle vente</a><button type="button" data-newprod>Ajouter un produit</button>
+      <button type="button" data-go="articles">Voir les produits</button><button type="button" data-go="ventes">Historique des ventes</button></div>
+    <div class="grid">${[['Produits', d.total_products], ['Stock total', d.total_stock], ['Valeur du stock', fc(d.stock_value_fc)], ['Transactions aujourd’hui', d.transactions_today]]
+      .map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="v" style="font-size:22px">${v}</div></div>`).join('')}</div>
+    <div class="grid2" style="align-items:start">
+      <div class="stack" style="gap:8px"><h3 style="margin:0">Stock bas (${low.length})</h3>
+        ${low.length ? `<table><tbody>${low.slice(0, 12).map((x) => `<tr><td>${esc(x.name)}<div class="tiny muted">${esc(x.agency_name)}</div></td>
+          <td style="text-align:right"><span class="badge ${x.qty ? 'b-warn' : 'b-bad'}">${x.qty} / seuil ${x.min_stock}</span></td></tr>`).join('')}</tbody></table>
+          ${low.length > 12 ? `<p class="tiny muted" style="margin:0">… et ${low.length - 12} autres (voir Articles et stock).</p>` : ''}`
+          : '<div class="pos-banner">Tous les stocks sont à un bon niveau !</div>'}</div>
+      <div class="stack" style="gap:8px"><h3 style="margin:0">Ventes récentes</h3>
+        <table><tbody>${(d.recent_sales || []).map((x) => `<tr><td class="mono"><a href="/api/agency/sales/${x.id}/recu?agency_id=${x.agency_id}" target="_blank" rel="noopener">${esc(x.receipt_no)}</a></td>
+          <td class="small">${esc(x.agency_name)}</td><td><strong>${fc(x.total_fc)}</strong></td><td class="tiny muted">${when(x.created_at)}</td></tr>`).join('')
+          || '<tr><td class="muted">Aucune vente pour le moment.</td></tr>'}</tbody></table></div>
+    </div></div>`;
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-newprod]')) { openNewProduct = true; go('articles'); }
+});
+
+// Fiche produit, dans l'ordre de la caisse : photo, code-barres, nom, catégorie, prix, stock, description, enregistrer.
+// La photo sert à reconnaître l'article dans le stock : elle n'est JAMAIS publiée en ligne.
+const CATS = ['Emballage', 'Documents', 'Photos', 'Ordinateurs', 'Fournitures', 'Autres services'];
+function productForm({ product = null, ags = [], barcode = '', products = [] }) {
+  const p = product || {};
+  const cats = [...new Set([...CATS, ...products.map((x) => x.category)])];
+  let photoFile = null, removePhoto = false;
+  open(`<form id="pf" class="stack">
+    <h2 style="margin:0">${product ? 'Modifier le produit' : 'Ajouter un produit'}</h2>
+    <label class="photo-pick" id="pfPick">
+      <span id="pfPrev">${p.photo_url ? `<img src="/product-photos/${encodeURIComponent(p.photo_url)}" alt="Photo du produit">` : '<span style="font-size:30px" aria-hidden="true">📷</span>'}</span>
+      <strong id="pfPickT">${p.photo_url ? 'Changer la photo' : 'Ajouter une photo du produit'}</strong>
+      <span class="tiny muted" id="pfPickS">${p.photo_url ? '' : 'Touchez pour prendre une photo ou choisir dans la galerie'}</span>
+      <input type="file" accept="image/*" id="pfFile" class="hidden">
+      <button type="button" class="x ${p.photo_url ? '' : 'hidden'}" id="pfX" aria-label="Retirer la photo">×</button>
+    </label>
+    <p class="tiny muted" style="margin:-6px 0 0">La photo sert seulement à reconnaître l'article dans le stock. Elle n'est jamais publiée en ligne.</p>
+    <div class="stack" style="gap:6px"><span class="label">Code-barres</span>
+      <div class="row" style="flex-wrap:nowrap"><input name="barcode" id="pfCode" placeholder="Scanner ou saisir le code-barres" value="${esc(p.barcode || barcode)}" autocomplete="off" style="flex:1">
+      <button type="button" class="blue" id="pfScan">Scanner</button></div>
+      <div id="pfBan" class="pos-banner hidden" role="status"></div></div>
+    <label class="f">Nom du produit<input name="name" id="pfName" required value="${esc(p.name || '')}"></label>
+    <label class="f">Catégorie<input name="category" list="pfCats" required value="${esc(p.category || '')}" placeholder="Choisir une catégorie">
+      <datalist id="pfCats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+    <div class="two"><label class="f">Prix d'achat (FC)<input name="purchase_price_fc" type="number" min="0" inputmode="numeric" value="${esc(p.purchase_price_fc ?? '')}"></label>
+      <label class="f">Prix de vente (FC)<input name="price_fc" type="number" min="1" inputmode="numeric" required value="${esc(p.price_fc ?? '')}"></label></div>
+    <div class="two">${product ? `<div class="f small muted" style="align-self:end">Stock : géré dans « Stock par agence ».</div>`
+      : `<label class="f">Stock initial<input name="initial_qty" type="number" min="0" inputmode="numeric" value="0"></label>`}
+      <label class="f">Seuil d'alerte<input name="min_stock" type="number" min="0" inputmode="numeric" value="${esc(p.min_stock ?? 5)}"></label></div>
+    ${product || ags.length < 2 ? '' : `<label class="f">Agence du stock initial<select name="agency_id">${ags.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`}
+    <label class="f">Description<textarea name="description" rows="3">${esc(p.description || '')}</textarea></label>
+    <label class="row small"><input type="checkbox" name="is_service" ${p.is_service ? 'checked' : ''} ${product ? 'disabled' : ''}> C'est un service (pas de stock)</label>
+    <button class="primary big">Enregistrer le produit</button>
+  </form>`);
+  const ban = (text, kind = '') => { $('#pfBan').textContent = text; $('#pfBan').className = `pos-banner ${kind}`; };
+  const preview = (src) => {
+    $('#pfPrev').innerHTML = src ? `<img src="${src}" alt="Photo du produit">` : '<span style="font-size:30px" aria-hidden="true">📷</span>';
+    $('#pfPickT').textContent = src ? 'Changer la photo' : 'Ajouter une photo du produit';
+    $('#pfPickS').textContent = src ? '' : 'Touchez pour prendre une photo ou choisir dans la galerie';
+    $('#pfX').classList.toggle('hidden', !src);
+  };
+  $('#pfFile').onchange = () => {
+    const f = $('#pfFile').files[0]; if (!f) return;
+    photoFile = f; removePhoto = false; preview(URL.createObjectURL(f));
+  };
+  $('#pfX').onclick = (e) => { e.preventDefault(); e.stopPropagation(); photoFile = null; removePhoto = !!p.photo_url; $('#pfFile').value = ''; preview(null); };
+  const captured = (code) => {
+    code = String(code || '').trim().replace(/\s+/g, '');
+    if (!code) return;
+    $('#pfCode').value = code;
+    const other = products.find((x) => x.barcode === code && x.id !== p.id);
+    if (other) return ban(`Ce code-barres est déjà enregistré : « ${other.name} ». Ouvrez ce produit pour le modifier.`, 'warn');
+    ban(`Code-barres : ${code} — Remplissez le nom et le prix de vente ci-dessous, puis touchez « Enregistrer le produit ».`);
+    toast(`Code-barres capturé : ${code}`);
+    if (!product && !$('#pfName').value) $('#pfName').value = `Article ${code.slice(-4)}`; // modifiable
+  };
+  $('#pfScan').onclick = async () => captured(await scanCode());
+  $('#pfCode').onchange = () => captured($('#pfCode').value);
+  if (barcode) captured(barcode);
+  $('#pf').onsubmit = run(async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const body = { name: f.name, category: f.category, price_fc: Number(f.price_fc), purchase_price_fc: Number(f.purchase_price_fc || 0),
+      min_stock: Number(f.min_stock || 0), description: f.description, barcode: f.barcode || null };
+    let id = p.id;
+    if (product) await api(`/api/admin/products/${id}`, { method: 'PATCH', body });
+    else id = (await api('/api/admin/products', { method: 'POST', body: { ...body, is_service: !!f.is_service, initial_qty: Number(f.initial_qty || 0), agency_id: f.agency_id ? Number(f.agency_id) : undefined } })).id;
+    if (photoFile) { const fd = new FormData(); fd.append('photo', photoFile); await api(`/api/admin/products/${id}/photo`, { method: 'POST', form: fd }); }
+    else if (removePhoto) await api(`/api/admin/products/${id}/photo`, { method: 'DELETE' });
+    dlg.close(); toast(product ? 'Produit mis à jour' : 'Produit enregistré'); pages.articles();
+  });
+}
+
 const pages = {
   // ---------------- Tableau de bord ----------------
   async dashboard() {
@@ -27,6 +132,7 @@ const pages = {
         ${[['Livraisons facturées', fc(d.revenue_today_fc)], ['Ventes en agence', fc(d.sales_today_fc)], ['Cash chez livreurs et agences', fc(d.cash_out_fc)], ['À reverser aux commerçants', fc(d.payouts_due_fc)]]
           .map(([l, v]) => `<div class="card kpi"><div class="label">${l}</div><div class="v" style="font-size:20px">${v}</div></div>`).join('')}
       </div>
+      ${posDashboard(d)}
       <div class="grid2" style="align-items:start">
         <div class="card stack"><h2>Carte des livreurs</h2><div id="map" class="map tall"></div></div>
         <div class="card stack"><h2>Livreurs</h2>
@@ -286,35 +392,59 @@ const pages = {
     });
   },
 
-  // ---------------- Articles ----------------
+  // ---------------- Articles et stock (comme la caisse ShopScan, design Fenix) ----------------
   async articles() {
     const [{ products, stock }, ags] = await Promise.all([api('/api/admin/products'), api('/api/admin/agencies')]);
+    const active = ags.filter((a) => a.active);
     const qty = (a, p) => stock.find((s) => s.agency_id === a && s.product_id === p)?.qty ?? 0;
-    view.innerHTML = `<div class="stack" style="gap:20px"><h1>Articles, services et stock</h1>
-      <form id="add" class="card grid" style="align-items:end">
-        <label class="f">Nom<input name="name" required></label>
-        <label class="f">Catégorie<input name="category" list="cats" required></label>
-        <datalist id="cats">${[...new Set(products.map((p) => p.category))].map((c) => `<option>${esc(c)}</option>`).join('')}</datalist>
-        <label class="f">Prix (FC)<input name="price_fc" type="number" min="1" required></label>
-        <label class="row small"><input type="checkbox" name="is_service"> C'est un service (pas de stock)</label>
-        <button class="primary">Ajouter</button>
-      </form>
-      <div class="card scroll"><table><thead><tr><th>Article</th><th>Catégorie</th><th>Prix</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
+    const total = (p) => active.reduce((t, a) => t + qty(a.id, p.id), 0);
+    const state = (p) => (p.is_service ? 'service' : total(p) === 0 ? 'rupture' : active.some((a) => qty(a.id, p.id) <= p.min_stock) ? 'bas' : 'ok');
+    const list = products.filter((p) => p.active);
+    const counts = { all: list.length, ok: list.filter((p) => ['ok', 'bas'].includes(state(p)) && total(p) > 0).length, bas: list.filter((p) => ['bas', 'rupture'].includes(state(p))).length };
+    let filter = 'all';
+    view.innerHTML = `<div class="stack" style="gap:20px">
+      <div class="spread"><h1>Articles et stock</h1><button class="primary" id="newProd" aria-label="Ajouter un produit">+ Ajouter un produit</button></div>
+      <div class="card stack">
+        <div class="row" style="flex-wrap:nowrap"><input id="pSearch" placeholder="Chercher un produit ou scanner un code-barres…" style="flex:1"><button type="button" id="pScan" class="blue">Scanner</button></div>
+        <div class="pills" id="pFilter"></div>
+        <div id="pList" class="stack" style="gap:0"></div>
+      </div>
+      <div class="card scroll"><h2>Stock par agence</h2><p class="small muted" style="margin:0 0 8px">Réception de marchandise (+) ou correction (−), prix de vente, retirer un article.</p>
+      <table><thead><tr><th>Article</th><th>Catégorie</th><th>Prix</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}</td><td>${esc(p.category)}</td>
-        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px"></td>
+        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px" aria-label="Prix de ${esc(p.name)}"></td>
         ${ags.map((a) => `<td>${p.is_service ? '<span class="tiny muted">service</span>' : `${qty(a.id, p.id)} <button data-stock="${a.id}:${p.id}" style="height:32px;padding:0 10px">+/−</button>`}</td>`).join('')}
         <td><button data-prod="${p.id}" data-v="${p.active ? 0 : 1}">${p.active ? 'Retirer' : 'Remettre'}</button></td></tr>`).join('')}
       </tbody></table></div></div>`;
-    $('#add').onsubmit = run(async (e) => {
-      e.preventDefault();
-      const f = Object.fromEntries(new FormData(e.target));
-      await api('/api/admin/products', { method: 'POST', body: { ...f, is_service: !!f.is_service } }); toast('Ajouté'); pages.articles();
-    });
+    const BADGE = { ok: '<span class="badge b-ok">En stock</span>', bas: '<span class="badge b-warn">Stock bas</span>', rupture: '<span class="badge b-bad">Rupture</span>', service: '<span class="badge">Service</span>' };
+    const renderList = () => {
+      const term = $('#pSearch').value.trim().toLowerCase();
+      const rows = list.filter((p) => (!term || p.name.toLowerCase().includes(term) || (p.barcode || '').toLowerCase().includes(term))
+        && (filter === 'all' || (filter === 'ok' ? total(p) > 0 && !p.is_service : ['bas', 'rupture'].includes(state(p)))));
+      $('#pList').innerHTML = rows.map((p) => `<button type="button" class="cartline" data-edit="${p.id}" style="height:auto;width:100%;background:transparent;border:0;border-bottom:1px solid #241A10;border-radius:0;padding:10px 4px;text-align:left;justify-content:flex-start">
+        ${p.photo_url ? `<img class="thumb" src="/product-photos/${encodeURIComponent(p.photo_url)}" alt="" loading="lazy">` : '<span class="thumb" aria-hidden="true">▦</span>'}
+        <span style="flex:1;min-width:0"><strong>${esc(p.name)}</strong><div class="tiny muted mono">${esc(p.barcode || 'sans code-barres')} · ${esc(p.category)}</div></span>
+        <span style="text-align:right"><strong>${fc(p.price_fc)}</strong><div class="tiny">${p.is_service ? '' : `Qté ${total(p)} `}${BADGE[state(p)]}</div></span></button>`).join('')
+        || '<p class="muted">Aucun produit.</p>';
+    };
+    pills($('#pFilter'), [['all', `Tous les produits (${counts.all})`], ['ok', `En stock (${counts.ok})`], ['bas', `Stock bas (${counts.bas})`]], filter, (v) => { filter = v; renderList(); });
+    $('#pSearch').oninput = renderList;
+    $('#pScan').onclick = async () => {
+      const code = await scanCode(); if (!code) return;
+      const p = products.find((x) => x.barcode === code);
+      if (p) productForm({ product: p, ags: active });
+      else { toast(`Code-barres capturé : ${code}`); productForm({ ags: active, barcode: code, products }); }
+    };
+    $('#newProd').onclick = () => productForm({ ags: active, products });
+    renderList();
+    if (openNewProduct) { openNewProduct = false; productForm({ ags: active, products }); }
     view.onchange = run(async (e) => {
       const i = e.target.closest('[data-price]'); if (!i) return;
       await api(`/api/admin/products/${i.dataset.price}`, { method: 'PATCH', body: { price_fc: Number(i.value) } }); toast('Prix mis à jour');
     });
     view.onclick = run(async (e) => {
+      const ed = e.target.closest('[data-edit]');
+      if (ed) return productForm({ product: products.find((p) => p.id === Number(ed.dataset.edit)), ags: active, products });
       const s = e.target.closest('[data-stock]');
       if (s) {
         const [a, p] = s.dataset.stock.split(':').map(Number);
@@ -332,7 +462,16 @@ const pages = {
     const S = t.settings;
     const secteurs = [...new Set(t.communes.map((c) => c.secteur))];
     const field = (name, label, attrs = 'type="number" min="0"') => `<label class="f">${label}<input name="${name}" ${attrs} value="${esc(S[name] ?? '')}"></label>`;
-    view.innerHTML = `<form id="f" class="stack" style="gap:20px"><div class="spread"><h1>Tarifs et réglages</h1><button class="primary">Enregistrer</button></div>
+    view.innerHTML = `<div class="card stack" style="margin-bottom:20px"><div class="spread"><h2 style="margin:0">Code PIN vendeur</h2>
+        <span class="badge ${t.seller_pin_set ? 'b-ok' : 'b-warn'}">${t.seller_pin_set ? 'Défini' : 'Pas encore défini'}</span></div>
+        <p class="muted small" style="margin:0">4 chiffres. Il faut ce code pour quitter le « Mode vendeur » et revenir au back-office. Il est enregistré chiffré, personne ne peut le relire.</p>
+        <form id="pinF" class="grid" style="align-items:end">
+          ${t.seller_pin_set ? '<label class="f">Ancien code PIN<input name="old_pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="off"></label>' : ''}
+          <label class="f">${t.seller_pin_set ? 'Nouveau code PIN' : 'Code PIN (4 chiffres)'}<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="off"></label>
+          <label class="f">Confirmer<input name="pin2" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="off"></label>
+          <button class="primary">${t.seller_pin_set ? 'Changer le code PIN' : 'Définir le code PIN'}</button>
+        </form></div>
+      <form id="f" class="stack" style="gap:20px"><div class="spread"><h1>Tarifs et réglages</h1><button class="primary">Enregistrer</button></div>
       <div class="card stack"><h2>Prix calculé pour chaque trajet</h2>
         <p class="muted small" style="margin:0">Prix = prise en charge + carburant + temps de trajet. Carburant = distance × consommation × prix du litre.
           Temps = distance ÷ vitesse ; à l'heure de pointe la vitesse est plus basse, donc le trajet est plus long. Aucun supplément en %.</p>
@@ -367,6 +506,8 @@ const pages = {
         </div></div>
       <div class="card grid">
         <label class="f">Nom de la société<input name="company_name" value="${esc(S.company_name)}"></label>
+        <label class="f">Adresse (sur les reçus)<input name="company_address" value="${esc(S.company_address ?? '')}"></label>
+        <label class="f">Téléphone (sur les reçus)<input name="company_phone" type="tel" value="${esc(S.company_phone ?? '')}"></label>
         <label class="f">Supplément express (FC)<input name="express_supplement_fc" type="number" value="${esc(S.express_supplement_fc)}"></label>
         <label class="f">Assurance (% de la valeur)<input name="insurance_pct" type="number" step="0.1" value="${esc(S.insurance_pct)}"></label>
         <label class="f">Deuxième tentative / retour (FC)<input name="retry_fee_fc" type="number" value="${esc(S.retry_fee_fc)}"></label>
@@ -377,6 +518,13 @@ const pages = {
       <div class="card stack"><h2>Secteurs des communes</h2><p class="muted small" style="margin:0">Servent au tri des colis au dépôt (étagères), pas au prix.</p>
       <div class="grid">${t.communes.map((c) => `<label class="f">${esc(c.name)}<select data-commune="${esc(c.name)}">${secteurs.map((s) => `<option ${s === c.secteur ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('')}</div></div>
       </form>`;
+    $('#pinF').onsubmit = run(async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      if (f.pin !== f.pin2) throw new Error('Les deux codes PIN ne sont pas identiques');
+      await api('/api/admin/seller-pin', { method: 'PUT', body: { pin: f.pin, old_pin: f.old_pin } });
+      toast('Code PIN enregistré'); await refreshSeller(); pages.tarifs();
+    });
     $('#f').onsubmit = run(async (e) => {
       e.preventDefault();
       const settings = Object.fromEntries(new FormData(e.target));
@@ -389,6 +537,61 @@ const pages = {
       const q = await api('/api/quote?detail=1', { method: 'POST', body: { from_commune: $('#tFrom').value, to_commune: $('#tTo').value, size: $('#tSize').value } });
       $('#tOut').innerHTML = quoteLines(q) + `<div class="spread"><strong>Total</strong><strong>${fc(q.price_fc)}</strong></div>`;
     });
+  },
+
+  // ---------------- Historique des ventes (caisse au comptoir) ----------------
+  async ventes() {
+    view.innerHTML = `<div class="stack"><h1>Historique des ventes</h1>
+      <form id="hs" class="card grid" style="align-items:end">
+        <label class="f">N° de reçu ou date<input name="q" placeholder="#000012 ou 28/11/2026"></label>
+        <label class="f">Du<input name="from" type="date"></label><label class="f">Au<input name="to" type="date"></label>
+        <button class="blue">Chercher</button></form>
+      <div class="card scroll"><table><thead><tr><th>Reçu</th><th>Date</th><th>Agence</th><th>Vendeur</th><th>Total</th><th>Paiement</th></tr></thead><tbody id="hRows"></tbody></table>
+      <div class="spread" style="margin-top:10px"><span id="hInfo" class="small muted"></span><span class="row"><button id="hPrev" type="button">Précédent</button><button id="hNext" type="button">Suivant</button></span></div></div></div>`;
+    let page = 1;
+    const load = run(async () => {
+      const f = Object.fromEntries(new FormData($('#hs')));
+      const r = await api('/api/admin/sales?' + new URLSearchParams({ ...f, page }));
+      page = r.page;
+      $('#hRows').innerHTML = r.rows.map((s) => `<tr><td><a class="mono" href="/api/agency/sales/${s.id}/recu?agency_id=${s.agency_id}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a></td>
+        <td class="small">${when(s.created_at)}</td><td>${esc(s.agency_name)}</td><td class="small">${esc(s.seller || '—')}</td>
+        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="muted">Aucune vente trouvée.</td></tr>';
+      $('#hInfo').textContent = `${r.total} vente${r.total > 1 ? 's' : ''} · page ${r.page} / ${r.pages}`;
+      $('#hPrev').disabled = r.page <= 1; $('#hNext').disabled = r.page >= r.pages;
+    });
+    $('#hs').onsubmit = (e) => { e.preventDefault(); page = 1; load(); };
+    $('#hPrev').onclick = () => { page--; load(); }; $('#hNext').onclick = () => { page++; load(); };
+    await load();
+  },
+
+  // ---------------- Rapports de la caisse ----------------
+  async rapports() {
+    let period = 'today';
+    view.innerHTML = `<div class="stack" style="gap:20px"><div class="spread"><h1>Rapports caisse</h1><div class="pills" id="rp"></div></div>
+      <div id="rOut" class="stack" style="gap:20px"></div></div>`;
+    const LBL = { today: 'aujourd’hui', week: 'sur 7 jours', month: 'sur 30 jours' };
+    const load = run(async () => {
+      const r = await api('/api/admin/report-sales?period=' + period);
+      const max = Math.max(1, ...r.by_day.map((d) => d.revenue_fc));
+      const day = (s) => new Date(s + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+      $('#rOut').innerHTML = `<div class="grid">
+        ${[['Ventes totales', fc(r.total_sales_fc)], ['Transactions', r.transactions], ['Articles vendus', r.products_sold], ['Valeur du stock', fc(r.stock_value_fc)]]
+          .map(([l, v]) => `<div class="card kpi"><div class="label">${l}</div><div class="v" style="font-size:22px">${v}</div></div>`).join('')}</div>
+        <div class="card stack"><h2 style="margin:0">Bilan ${LBL[period]}</h2>
+          <table><tbody><tr><td>Chiffre d'affaires (ventes, remises déduites)</td><td style="text-align:right"><strong>${fc(r.revenue_fc)}</strong></td></tr>
+          <tr><td>Coût d'achat des articles vendus</td><td style="text-align:right">− ${fc(r.cogs_fc)}</td></tr>
+          <tr><td><strong>Bénéfice brut</strong></td><td style="text-align:right"><strong style="color:var(${r.gross_profit_fc < 0 ? '--bad' : '--ok'})">${fc(r.gross_profit_fc)}</strong></td></tr></tbody></table>
+          <p class="tiny muted" style="margin:0">Les services et les articles sans prix d'achat comptent avec un coût de 0 FC.</p></div>
+        <div class="card stack"><h2 style="margin:0">Ventes par jour (FC)</h2>
+          <div class="bars" role="img" aria-label="Ventes par jour, ${LBL[period]}">${r.by_day.map((d) => `<div class="bar" tabindex="0">
+            <i style="height:${d.revenue_fc ? Math.max(2, (d.revenue_fc / max) * 100) : 0}%"></i><span class="tip">${day(d.day)} · ${fc(d.revenue_fc)} · ${d.transactions} vente${d.transactions > 1 ? 's' : ''}</span></div>`).join('')}</div>
+          <div class="bars-x"><span>${day(r.by_day[0].day)}</span><span>max ${fc(max)}</span><span>${day(r.by_day.at(-1).day)}</span></div>
+          <details><summary class="small">Voir les chiffres</summary><table><thead><tr><th>Jour</th><th>Transactions</th><th>Ventes</th></tr></thead><tbody>
+            ${r.by_day.map((d) => `<tr><td>${day(d.day)}</td><td>${d.transactions}</td><td>${fc(d.revenue_fc)}</td></tr>`).join('')}</tbody></table></details></div>`;
+    });
+    pills($('#rp'), [['today', 'Aujourd’hui'], ['week', 'Semaine'], ['month', 'Mois']], period, (v) => { period = v; load(); });
+    await load();
   },
 
   async paiements() {
@@ -486,4 +689,24 @@ const go = run(async (name) => {
 });
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 $('#out').onclick = logout;
-requireLogin(['admin'], () => go(location.hash.slice(1) || 'dashboard'));
+
+// ----- Mode vendeur -----
+async function refreshSeller() {
+  const set = (await api('/api/admin/rates')).seller_pin_set;
+  $('#sellerBtn').disabled = !set; $('#sellerHelp').classList.toggle('hidden', set);
+  $('#sellerBtn').title = set ? 'La caisse seulement ; retour avec le code PIN' : 'Définissez d’abord un code PIN';
+}
+const startSeller = (agencyId) => {
+  try { localStorage.setItem(SELLER_KEY, '1'); localStorage.setItem(SELLER_AGENCY, String(agencyId)); } catch { /* rien */ }
+  location.href = `/agence/?agency_id=${agencyId}#vente`;
+};
+$('#sellerBtn').onclick = run(async () => {
+  const ags = (await api('/api/admin/agencies')).filter((a) => a.active);
+  if (!ags.length) throw new Error('Créez d’abord une agence');
+  if (ags.length === 1) return startSeller(ags[0].id);
+  open(`<h2>Mode vendeur</h2><p class="small muted" style="margin:0">L'écran ne montrera plus que la vente au comptoir. Pour revenir ici, il faudra le code PIN.</p>
+    <label class="f">Agence de la caisse<select id="sellAg">${ags.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+    <button class="primary" type="button" id="sellGo">Passer en mode vendeur</button>`);
+  $('#sellGo').onclick = () => startSeller(Number($('#sellAg').value));
+});
+requireLogin(['admin'], () => { refreshSeller().catch(() => {}); go(location.hash.slice(1) || 'dashboard'); });

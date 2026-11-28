@@ -275,6 +275,10 @@ app.get('/etiquette/:tracking', need(), async (req, res) => {
 });
 
 app.use('/photos', need('admin', 'agent'), express.static(path.join(dataDir, 'photos')));
+// Photos des articles (caisse) : seulement pour le personnel connecté, jamais publiées en ligne ni mises en cache public.
+app.use('/product-photos', need('admin', 'agent'), express.static(path.join(dataDir, 'product-photos'), {
+  setHeaders: (res) => res.setHeader('Cache-Control', 'private, max-age=3600')
+}));
 
 api.use('/driver', need('livreur'), driverRoutes);
 api.use('/admin', need('admin'), adminRoutes);

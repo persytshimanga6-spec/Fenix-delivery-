@@ -1,4 +1,4 @@
-import { $, $$, api, esc, fc, when, toast, run, pills, fillCommunes, mapPicker, requireLogin, logout, PAY, quoteLines } from '/assets/app.js';
+import { $, $$, api, esc, fc, when, toast, run, pills, fillCommunes, mapPicker, requireLogin, logout, PAY, quoteLines, POS_PAY, receiptNo, scanCode, SELLER_KEY } from '/assets/app.js';
 
 const cfg = await api('/api/config');
 $$('[data-company]').forEach((e) => (e.textContent = cfg.company));
@@ -8,46 +8,128 @@ const A = (url, opts) => api(q('/api/agency' + url), opts);
 const MONEY = ['cash', 'mpesa', 'orange', 'airtel'].map((m) => [m, PAY[m]]);
 
 let info, cart = new Map(), salePay = 'cash', picker;
+const seller = (() => { try { return localStorage.getItem(SELLER_KEY) === '1'; } catch { return false; } })();
 const ship = { size: 'petit', pay_method: 'cash', mode: 'domicile', to_lat: null, to_lng: null };
 
 const load = async () => { info = await A('/info'); $('#agencyName').textContent = info.agency.name; };
 
-// ---------------- Vente ----------------
+// ---------------- Vente : scan → panier → encaissement → reçu ----------------
+const product = (id) => info.products.find((x) => x.id === id);
+const thumb = (p, cls = '') => (p.photo_url ? `<img class="thumb ${cls}" src="/product-photos/${encodeURIComponent(p.photo_url)}" alt="" loading="lazy">` : `<span class="thumb ${cls}" aria-hidden="true">▦</span>`);
 function renderCatalog() {
   const term = $('#search').value.toLowerCase();
   const cats = {};
-  for (const p of info.products) if (!term || p.name.toLowerCase().includes(term)) (cats[p.category] ||= []).push(p);
+  for (const p of info.products) if (!term || p.name.toLowerCase().includes(term) || (p.barcode || '').includes(term)) (cats[p.category] ||= []).push(p);
   $('#catalog').innerHTML = Object.entries(cats).map(([c, ps]) => `<div class="stack" style="gap:8px"><div class="label">${esc(c)}</div>
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">${ps.map((p) => `<button class="prod" data-add="${p.id}" ${!p.is_service && !p.qty ? 'disabled' : ''}>
-      <span>${esc(p.name)}</span><strong>${fc(p.price_fc)}</strong><small>${p.is_service ? 'Service' : `Stock : ${p.qty ?? 0}`}</small></button>`).join('')}</div></div>`).join('')
+      ${p.photo_url ? thumb(p, 'sm') : ''}<span>${esc(p.name)}</span><strong>${fc(p.price_fc)}</strong><small>${p.is_service ? 'Service' : `Stock : ${p.qty ?? 0}`}</small></button>`).join('')}</div></div>`).join('')
     || '<p class="muted">Aucun article</p>';
+  // Ajout rapide : les articles les plus vendus ici.
+  $('#quick').innerHTML = (info.frequent || []).map(product).filter(Boolean)
+    .map((p) => `<button type="button" class="pill" data-add="${p.id}">+ ${esc(p.name)} (${fc(p.price_fc)})</button>`).join('');
 }
+const cartTotal = () => [...cart].reduce((t, [id, n]) => t + product(id).price_fc * n, 0);
 function renderCart() {
-  let total = 0;
   $('#cart').innerHTML = [...cart.entries()].map(([id, n]) => {
-    const p = info.products.find((x) => x.id === id); total += p.price_fc * n;
-    return `<div class="cartline"><span>${esc(p.name)}</span><span class="row qty" style="gap:4px"><button data-dec="${id}" aria-label="Moins">−</button>${n}<button data-inc="${id}" aria-label="Plus">+</button></span><span>${fc(p.price_fc * n)}</span></div>`;
-  }).join('') || '<p class="muted">Touchez un article pour l’ajouter.</p>';
-  $('#cartTotal').textContent = fc(total);
+    const p = product(id);
+    return `<div class="cartline"><span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${fc(p.price_fc)}</div></span>
+      <span class="row qty" style="gap:4px;flex-wrap:nowrap"><button data-dec="${id}" aria-label="Moins">−</button>${n}<button data-inc="${id}" aria-label="Plus">+</button></span>
+      <span>${fc(p.price_fc * n)}</span><button class="ghost" data-del="${id}" aria-label="Retirer ${esc(p.name)}" title="Retirer" style="height:32px;width:32px;padding:0">🗑</button></div>`;
+  }).join('') || '<p class="muted">Scannez un article ou touchez-le pour l’ajouter.</p>';
+  $('#cartTotal').textContent = fc(cartTotal());
 }
+function addToCart(p, { from = 'touch' } = {}) {
+  const n = cart.get(p.id) || 0;
+  if (!p.is_service && n + 1 > (p.qty || 0)) { banner(`Stock insuffisant : « ${p.name} » (${p.qty || 0} en stock)`, 'warn'); return false; }
+  cart.set(p.id, n + 1); renderCart();
+  if (from === 'scan') banner(`Ajouté : « ${p.name} » (+1)`);
+  return true;
+}
+let bannerTimer;
+function banner(text, kind = '') {
+  const el = $('#scanMsg');
+  el.textContent = text; el.className = `pos-banner ${kind}`;
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(() => el.classList.add('hidden'), 6000);
+}
+// Un code-barres scanné ou saisi : l'article est cherché dans le stock de CETTE agence.
+async function addByCode(raw) {
+  const code = String(raw || '').trim().replace(/\s+/g, '');
+  if (!code) return;
+  try {
+    const p = await A(`/products/barcode/${encodeURIComponent(code)}`);
+    const known = product(p.id);
+    if (known) known.qty = p.qty; else info.products.push(p);
+    addToCart(known || p, { from: 'scan' });
+  } catch (e) { banner(e.status === 404 ? 'Produit introuvable — vérifiez le code ou ajoutez le produit' : e.message, 'err'); }
+}
+$('#scanBtn').onclick = async () => { const code = await scanCode(); if (code) await addByCode(code); };
+$('#codeForm').onsubmit = async (e) => { e.preventDefault(); const v = $('#codeIn').value; $('#codeIn').value = ''; await addByCode(v); $('#codeIn').focus(); };
 $('#search').oninput = renderCatalog;
+$('#clearCart').onclick = () => { if (cart.size && confirm('Vider tout le panier ?')) { cart.clear(); renderCart(); } };
 document.addEventListener('click', (e) => {
-  const add = e.target.closest('[data-add]'), inc = e.target.closest('[data-inc]'), dec = e.target.closest('[data-dec]');
-  const id = Number((add || inc || dec)?.dataset.add || (add || inc || dec)?.dataset.inc || (add || inc || dec)?.dataset.dec);
-  if (!id) return;
-  const p = info.products.find((x) => x.id === id);
+  const el = e.target.closest('[data-add],[data-inc],[data-dec],[data-del]');
+  if (!el || !$('[data-panel=vente]').contains(el)) return;
+  const id = Number(el.dataset.add || el.dataset.inc || el.dataset.dec || el.dataset.del);
+  const p = product(id); if (!p) return;
   const n = cart.get(id) || 0;
-  if (add || inc) { if (!p.is_service && n + 1 > (p.qty || 0)) return toast('Stock insuffisant', true); cart.set(id, n + 1); }
-  if (dec) n <= 1 ? cart.delete(id) : cart.set(id, n - 1);
+  if ('add' in el.dataset || 'inc' in el.dataset) return addToCart(p);
+  if ('dec' in el.dataset) n <= 1 ? cart.delete(id) : cart.set(id, n - 1);
+  if ('del' in el.dataset) cart.delete(id);
   renderCart();
 });
-pills($('#salePay'), MONEY, salePay, (v) => (salePay = v));
-$('#checkout').onclick = run(async () => {
-  if (!cart.size) throw new Error('Panier vide');
-  const s = await A('/sales', { method: 'POST', body: { pay_method: salePay, items: [...cart].map(([product_id, qty]) => ({ product_id, qty })) } });
-  window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
-  toast(`Vente enregistrée : ${fc(s.total_fc)}`);
-  cart.clear(); await load(); renderCatalog(); renderCart();
+
+// Écran d'encaissement : remise, total, moyen de paiement, montant reçu, monnaie à rendre.
+const dlg = $('#payDlg');
+const num = (v) => Math.max(0, Math.round(Number(v) || 0));
+let receivedTouched = false;
+function payState() {
+  const sub = cartTotal(), discount = num($('#payDiscount').value), total = sub - discount;
+  const received = $('#payReceived').value === '' ? NaN : num($('#payReceived').value);
+  let err = '';
+  if (discount > sub) err = 'La remise dépasse le montant du panier';
+  else if (!Number.isFinite(received)) err = 'Saisissez le montant reçu';
+  else if (received < total) err = `Montant reçu insuffisant : il manque ${fc(total - received)}`;
+  return { sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err };
+}
+function renderPay() {
+  const st = payState();
+  $('#paySub').textContent = fc(st.sub); $('#payTotal').textContent = fc(Math.max(0, st.total));
+  $('#payChange').textContent = fc(Math.max(0, st.change));
+  $('#payChange').classList.toggle('bad', !!st.err && st.received < st.total);
+  $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || $('#payReceived').value === '' && !receivedTouched);
+  $('#payGo').disabled = !!st.err;
+  $('#payHint').textContent = salePay === 'cash' ? 'Comptez l’argent donné par le client.'
+    : salePay === 'carte' ? 'Paiement sur le terminal de carte : saisissez le montant payé.'
+      : 'Vérifiez le paiement sur le téléphone de l’entreprise : saisissez le montant reçu.';
+}
+function setPay(v) {
+  salePay = v;
+  // Mobile Money / carte : le client paie le montant exact (modifiable en cas de trop-perçu).
+  if (v !== 'cash' && !receivedTouched) $('#payReceived').value = payState().total;
+  renderPay();
+}
+$('#checkout').onclick = () => {
+  if (!cart.size) return toast('Panier vide : scannez un article', true);
+  $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id); return `<div class="spread"><span>${n} × ${esc(p.name)}</span><span>${fc(n * p.price_fc)}</span></div>`; }).join('');
+  $('#payDiscount').value = 0; $('#payReceived').value = ''; receivedTouched = false; salePay = 'cash';
+  pills($('#payMethod'), POS_PAY, salePay, setPay);
+  renderPay(); dlg.showModal(); $('#payReceived').focus();
+};
+$('#payDiscount').oninput = () => { if (salePay !== 'cash' && !receivedTouched) $('#payReceived').value = Math.max(0, payState().total); renderPay(); };
+$('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
+dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
+$('#payForm').onsubmit = run(async (e) => {
+  e.preventDefault();
+  const st = payState(); if (st.err) { receivedTouched = true; return renderPay(); }
+  $('#payGo').disabled = true;
+  try {
+    const s = await A('/sales', { method: 'POST', body: { pay_method: salePay, discount_fc: st.discount, amount_received_fc: st.received,
+      items: [...cart].map(([product_id, qty]) => ({ product_id, qty })) } });
+    dlg.close();
+    window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
+    toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
+    cart.clear(); await load(); renderCatalog(); renderCart();
+  } finally { $('#payGo').disabled = false; }
 });
 
 // ---------------- Nouvel envoi ----------------
@@ -166,8 +248,15 @@ function renderCash() {
     <div class="kpi"><div class="label">Cash attendu dans la caisse</div><div class="v">${fc(by('cash'))}</div></div>
     <div class="kpi"><div class="label">Reçu en Mobile Money</div><div class="v">${fc(by('mobile'))}</div></div></div>
     <table style="margin-top:12px"><tbody>${info.cash.map((c) => `<tr><td>${esc(KIND[c.kind] || c.kind)}</td><td>${esc(PAY[c.method])}</td><td>${fc(c.total)}</td></tr>`).join('')}</tbody></table>`;
-  $('#sales').innerHTML = info.sales_today.map((s) => `<li><a href="${q(`/api/agency/sales/${s.id}/recu`)}" target="_blank" rel="noopener">Reçu n° ${s.id}</a> · ${fc(s.total_fc)} · ${esc(PAY[s.pay_method])} · ${when(s.created_at)}</li>`).join('') || '<li class="muted">Aucune vente</li>';
+  $('#sales').innerHTML = info.sales_today.map((s) => `<li><a href="${q(`/api/agency/sales/${s.id}/recu`)}" target="_blank" rel="noopener">Reçu ${receiptNo(s.id)}</a> · ${fc(s.total_fc)} · ${esc(PAY[s.pay_method])} · ${when(s.created_at)}</li>`).join('') || '<li class="muted">Aucune vente</li>';
 }
+$('#saleSearch').onsubmit = run(async (e) => {
+  e.preventDefault();
+  const r = await A('/sales?q=' + encodeURIComponent(new FormData(e.target).get('q') || ''));
+  $('#saleRows').innerHTML = r.rows.map((s) => `<tr><td><a href="${q(`/api/agency/sales/${s.id}/recu`)}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a></td>
+    <td class="small">${when(s.created_at)}</td><td>${fc(s.total_fc)}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">Aucune vente trouvée.</td></tr>';
+});
 $('#close').onsubmit = run(async (e) => {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
@@ -178,7 +267,8 @@ $('#close').onsubmit = run(async (e) => {
 
 // ---------------- Navigation ----------------
 async function tab() {
-  const t = (location.hash || '#vente').slice(1);
+  let t = (location.hash || '#vente').slice(1);
+  if (seller && t !== 'vente') { history.replaceState(null, '', '#vente'); t = 'vente'; } // mode vendeur : la vente seulement
   $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== t));
   await load();
   if (t === 'vente') { renderCatalog(); renderCart(); }
@@ -193,6 +283,20 @@ async function tab() {
   if (t === 'caisse') renderCash();
 }
 $('#out').onclick = (e) => { e.preventDefault(); logout(); };
+
+// ---------------- Mode vendeur (affichage du back-office) ----------------
+if (seller) {
+  $$('header nav a').forEach((a) => a.classList.toggle('hidden', !['#vente', '#'].includes(a.getAttribute('href')) || a.id === 'out'));
+  $('#adminMode').classList.remove('hidden'); $('#sellerBadge').classList.remove('hidden');
+}
+$('#adminMode').onclick = (e) => { e.preventDefault(); $('#pinForm').reset(); $('#pinDlg').showModal(); $('[name=pin]', $('#pinForm')).focus(); };
+$('#pinDlg').addEventListener('click', (e) => { if (e.target.closest('[data-cancel]')) $('#pinDlg').close(); });
+$('#pinForm').onsubmit = run(async (e) => {
+  e.preventDefault();
+  await api('/api/admin/seller-pin/check', { method: 'POST', body: { pin: new FormData(e.target).get('pin') } });
+  try { localStorage.removeItem(SELLER_KEY); } catch { /* rien */ }
+  location.href = '/admin/';
+});
 requireLogin(['agent', 'admin'], run(async (u) => {
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];

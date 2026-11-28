@@ -6,6 +6,7 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
+import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg } from '../pos.js';
 
 const r = express.Router();
 
@@ -32,6 +33,9 @@ r.get('/info', (req, res) => {
     cash: db.prepare(`SELECT method, kind, SUM(amount_fc) total FROM cash WHERE holder_type = 'agence' AND holder_id = ? AND closing_id IS NULL
       GROUP BY method, kind`).all(a.id),
     sales_today: db.prepare(`SELECT id, total_fc, pay_method, created_at FROM sales WHERE agency_id = ? AND date(created_at) = date('now') ORDER BY id DESC`).all(a.id),
+    // Ajout rapide : les articles les plus vendus ici ces 30 derniers jours.
+    frequent: db.prepare(`SELECT i.product_id id, SUM(i.qty) n FROM sale_items i JOIN sales x ON x.id = i.sale_id JOIN products p ON p.id = i.product_id
+      WHERE x.agency_id = ? AND x.created_at >= datetime('now','-30 day') AND p.active = 1 GROUP BY i.product_id ORDER BY n DESC LIMIT 6`).all(a.id).map((x) => x.id),
     mailboxes: db.prepare('SELECT * FROM mailboxes WHERE agency_id = ? ORDER BY number').all(a.id)
   });
 });
@@ -61,47 +65,111 @@ r.get('/shipments/:t', (req, res) => {
   res.json({ ...s, label: STATUS_LABELS[s.status], due: amountDue(s) });
 });
 
-// Vente d'articles et de services.
+// Scan d'un code-barres à la caisse : l'article et son stock dans CETTE agence.
+r.get('/products/barcode/:code', (req, res) => {
+  const code = cleanBarcode(req.params.code);
+  const p = db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = ?
+    WHERE p.barcode = ? AND p.active = 1`).get(req.agency.id, code);
+  if (!p) fail(404, 'Produit introuvable — vérifiez le code ou ajoutez le produit');
+  res.json(p);
+});
+
+// Vente d'articles et de services : tout passe par l'écran d'encaissement (remise, montant reçu, monnaie).
 r.post('/sales', (req, res) => {
   const items = (req.body.items || []).filter((i) => Number(i.qty) > 0);
-  const method = req.body.pay_method;
   if (!items.length) fail(400, 'Panier vide');
-  if (!['cash', ...MOBILE].includes(method)) fail(400, 'Mode de paiement invalide');
   const sale = tx(() => {
-    let total = 0;
+    let subtotal = 0;
     const lines = items.map((i) => {
       const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(i.product_id) || fail(400, 'Article inconnu');
       const qty = Math.round(Number(i.qty));
       if (!p.is_service) {
+        // Le stock baisse dans la même transaction que la vente : si une ligne échoue, rien n'est enregistré.
         const st = db.prepare('SELECT qty FROM stock WHERE agency_id = ? AND product_id = ?').get(req.agency.id, p.id);
         if (!st || st.qty < qty) fail(409, `Stock insuffisant : ${p.name}`);
         db.prepare('UPDATE stock SET qty = qty - ? WHERE agency_id = ? AND product_id = ?').run(qty, req.agency.id, p.id);
       }
-      total += qty * p.price_fc;
+      subtotal += qty * p.price_fc;
       return { p, qty };
     });
-    const sid = db.prepare('INSERT INTO sales (agency_id, user_id, total_fc, pay_method) VALUES (?, ?, ?, ?)')
-      .run(req.agency.id, req.user.id, total, method).lastInsertRowid;
-    for (const l of lines) db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc) VALUES (?, ?, ?, ?)').run(sid, l.p.id, l.qty, l.p.price_fc);
+    const c = checkout({ subtotal, discount: req.body.discount_fc, method: req.body.pay_method, received: req.body.amount_received_fc });
+    const sid = db.prepare(`INSERT INTO sales (agency_id, user_id, total_fc, pay_method, discount_fc, amount_received_fc, change_fc)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(req.agency.id, req.user.id, c.total, req.body.pay_method, c.discount, c.received, c.change).lastInsertRowid;
+    for (const l of lines) {
+      db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc) VALUES (?, ?, ?, ?, ?)')
+        .run(sid, l.p.id, l.qty, l.p.price_fc, Math.round(Number(l.p.purchase_price_fc) || 0));
+    }
+    // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
     db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
-      .run(req.agency.id, sid, method, total);
-    return { id: sid, total_fc: total };
+      .run(req.agency.id, sid, req.body.pay_method, c.total);
+    return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change };
   })();
   res.status(201).json(sale);
 });
 
-// Reçu imprimable.
+// Historique des ventes de l'agence : recherche par n° de reçu ou par date.
+r.get('/sales', (req, res) => res.json(searchSales({ ...req.query, agency_id: req.agency.id })));
+
+export function searchSales({ q, from, to, agency_id, page = 1 }) {
+  const where = [], p = {};
+  const f = parseSaleQuery(q);
+  if (f.none) return { rows: [], total: 0, page: 1, pages: 1 };
+  if (f.id) { where.push('x.id = @id'); p.id = f.id; }
+  if (f.day) { where.push('date(x.created_at) = @day'); p.day = f.day; }
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : null);
+  if (day(from)) { where.push('date(x.created_at) >= @from'); p.from = from; }
+  if (day(to)) { where.push('date(x.created_at) <= @to'); p.to = to; }
+  if (agency_id) { where.push('x.agency_id = @agency_id'); p.agency_id = Number(agency_id); }
+  const W = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const total = db.prepare(`SELECT COUNT(*) n FROM sales x ${W}`).get(p).n;
+  const per = 50, pages = Math.max(1, Math.ceil(total / per)), pg = Math.min(pages, Math.max(1, Math.round(Number(page) || 1)));
+  const rows = db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.discount_fc, x.pay_method, x.created_at, u.name seller
+    FROM sales x JOIN agencies a ON a.id = x.agency_id LEFT JOIN users u ON u.id = x.user_id ${W} ORDER BY x.id DESC LIMIT ${per} OFFSET ${(pg - 1) * per}`).all(p)
+    .map((x) => ({ ...x, receipt_no: receiptNo(x.id) }));
+  return { rows, total, page: pg, pages };
+}
+
+// Reçu imprimable 72 mm : partage, impression / PDF, nouvelle vente.
+const PAY_LABEL = { cash: 'Espèces', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'Carte bancaire' };
 r.get('/sales/:id/recu', (req, res) => {
   const s = db.prepare('SELECT * FROM sales WHERE id = ? AND agency_id = ?').get(req.params.id, req.agency.id) || fail(404, 'Vente introuvable');
   const items = db.prepare('SELECT i.*, p.name FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id = ?').all(s.id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fc = (n) => `${Number(n).toLocaleString('fr-FR')} FC`;
-  res.type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Reçu ${s.id}</title>
-<link rel="stylesheet" href="/assets/label.css"></head><body><div class="receipt"><b>${esc(setting('company_name', 'Fenix Delivery'))}</b>
-<div>${esc(req.agency.name)}</div><div>Reçu n° ${s.id} · ${esc(s.created_at)}</div><hr>
+  const fc = (n) => `${Number(n || 0).toLocaleString('fr-FR')} FC`;
+  const no = receiptNo(s.id), company = setting('company_name', 'Fenix Delivery');
+  const subtotal = items.reduce((t, i) => t + i.qty * i.unit_price_fc, 0);
+  const received = s.amount_received_fc ?? s.total_fc;
+  const addr = setting('company_address', ''), phone = setting('company_phone', '');
+  const when = new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { timeZone: 'Africa/Kinshasa', dateStyle: 'short', timeStyle: 'short' });
+  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc)}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})\nMerci de votre achat !`;
+  const back = req.user.role === 'admin' ? `/agence/?agency_id=${req.agency.id}#vente` : '/agence/#vente';
+  res.type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reçu ${esc(no)}</title><link rel="stylesheet" href="/assets/label.css"></head><body>
+<div class="receipt-tools noprint"><button type="button" data-share title="Partager" aria-label="Partager">⤴ Partager</button><button type="button" data-print title="Imprimer ou PDF" aria-label="Imprimer ou PDF">⎙ Imprimer / PDF</button></div>
+<div class="receipt"><b class="r-company">${esc(company)}</b>
+${addr ? `<div>${esc(addr)}</div>` : ''}${phone ? `<div>Tél. ${esc(phone)}</div>` : ''}
+<div>${esc(req.agency.name)}</div><div class="line"><span>Reçu ${esc(no)}</span><span>${esc(when)}</span></div><hr>
 ${items.map((i) => `<div class="line"><span>${i.qty} × ${esc(i.name)}</span><span>${fc(i.qty * i.unit_price_fc)}</span></div>`).join('')}
-<hr><div class="line"><b>Total</b><b>${fc(s.total_fc)}</b></div><div>Payé : ${esc(s.pay_method)}</div><p>Merci !</p></div>
-<script>window.print()</script></body></html>`);
+<hr><div class="line"><span>Sous-total</span><span>${fc(subtotal)}</span></div>
+<div class="line"><span>Remise</span><span>${s.discount_fc ? '− ' + fc(s.discount_fc) : fc(0)}</span></div>
+<div class="line r-total"><b>Total</b><b>${fc(s.total_fc)}</b></div>
+<div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>
+<div class="line"><span>Monnaie rendue</span><span>${fc(s.change_fc)}</span></div>
+<div class="line"><span>Payé par</span><span>${esc(PAY_LABEL[s.pay_method] || s.pay_method)}</span></div>
+<p class="r-thanks">Merci de votre achat !</p>
+<div class="r-code">${code128Svg(no)}<div class="r-no">${esc(no)}</div></div></div>
+<div class="receipt-tools noprint"><button type="button" data-share>Partager (WhatsApp…)</button><button type="button" data-print>Imprimer / PDF</button><a class="r-new" href="${esc(back)}" data-new>Nouvelle vente</a></div>
+<script nonce="${res.locals.nonce}">
+const text = ${JSON.stringify(shareText).replace(/</g, '\\u003c')};
+document.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-print]')) return window.print();
+  if (e.target.closest('[data-share]')) {
+    if (navigator.share) { try { await navigator.share({ title: ${JSON.stringify(`Reçu ${no}`)}, text }); return; } catch (err) { if (err.name === 'AbortError') return; } }
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  }
+  if (e.target.closest('[data-new]') && window.opener === null && history.length <= 1) { e.preventDefault(); window.close(); setTimeout(() => (location.href = ${JSON.stringify(back)}), 300); }
+});
+</script></body></html>`);
 });
 
 // Scan d'arrivée au dépôt central (agences de type « agence » seulement).

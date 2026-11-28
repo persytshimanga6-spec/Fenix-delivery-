@@ -9,7 +9,36 @@ export const when = (s) => {
   const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
   return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
-export const PAY = { mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', cash: 'Espèces au comptoir', cod: 'Payé à la livraison (ancien)', compte: 'Sur compte (facture)' };
+export const PAY = { mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', cash: 'Espèces au comptoir', carte: 'Carte bancaire', cod: 'Payé à la livraison (ancien)', compte: 'Sur compte (facture)' };
+// Caisse au comptoir : Espèces, M-Pesa, Orange, Airtel + Carte bancaire (terminal externe), rien d'autre.
+export const POS_PAY = [['cash', 'Espèces'], ['mpesa', 'M-Pesa'], ['orange', 'Orange Money'], ['airtel', 'Airtel Money'], ['carte', 'Carte bancaire']];
+export const receiptNo = (id) => `#${String(id).padStart(6, '0')}`;
+export const SELLER_KEY = 'fx_seller_mode';
+
+/**
+ * Scanner un code-barres ou un QR code avec la caméra (page web : Html5Qrcode).
+ * Renvoie le texte lu, ou null si l'utilisateur ferme. La page doit charger /vendor/html5-qrcode/html5-qrcode.min.js.
+ */
+export function scanCode(title = 'Scanner un code-barres') {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'scan-overlay';
+    box.innerHTML = `<div class="card stack scan-card"><div class="spread"><h2 style="margin:0">${esc(title)}</h2><button type="button" data-x aria-label="Fermer">×</button></div>
+      <div id="fxScanBox" class="scan-box"></div><p class="small muted" style="margin:0">Placez le code-barres dans le cadre.</p></div>`;
+    document.body.append(box);
+    let sc = null, done = false;
+    const end = async (v) => {
+      if (done) return; done = true;
+      try { if (sc?.isScanning) await sc.stop(); } catch { /* déjà arrêté */ }
+      box.remove(); resolve(v);
+    };
+    box.addEventListener('click', (e) => { if (e.target.closest('[data-x]') || e.target === box) end(null); });
+    if (!window.Html5Qrcode) { toast('Scanner indisponible : saisissez le code à la main', true); return end(null); }
+    sc = new window.Html5Qrcode('fxScanBox', { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+    sc.start({ facingMode: 'environment' }, { fps: 12, qrbox: { width: 260, height: 140 } }, (txt) => end(String(txt).trim()))
+      .catch(() => { toast('Caméra indisponible : saisissez le code à la main', true); end(null); });
+  });
+}
 export const PAY_STATE = { paye: 'Payé', en_attente: 'Paiement en attente', compte: 'Sur compte' };
 
 export async function api(url, { method = 'GET', body, form } = {}) {

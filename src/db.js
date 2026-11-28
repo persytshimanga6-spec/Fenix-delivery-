@@ -6,6 +6,7 @@ import path from 'node:path';
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'photos'), { recursive: true });
+fs.mkdirSync(path.join(DATA_DIR, 'product-photos'), { recursive: true }); // photos des articles : visibles seulement par le personnel
 
 export const dataDir = DATA_DIR;
 export const db = new Database(process.env.DB_FILE || path.join(DATA_DIR, 'kincolis.db'));
@@ -224,3 +225,18 @@ export const setting = (key, fallback = null) => {
   return r ? r.value : fallback;
 };
 export const tx = (fn) => db.transaction(fn);
+
+// ----- Caisse au comptoir (POS) -----
+// Produit : code-barres (unique), prix d'achat, photo (jamais publiée en ligne), seuil d'alerte, description.
+addColumn('products', 'barcode', 'TEXT');
+addColumn('products', 'purchase_price_fc', 'INTEGER DEFAULT 0');
+addColumn('products', 'photo_url', 'TEXT');
+addColumn('products', 'min_stock', 'INTEGER NOT NULL DEFAULT 5');
+addColumn('products', 'description', 'TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode IS NOT NULL');
+// Vente : remise, montant reçu, monnaie rendue ; coût d'achat figé au moment de la vente (bénéfice exact).
+addColumn('sales', 'discount_fc', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('sales', 'amount_received_fc', 'INTEGER');
+addColumn('sales', 'change_fc', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('sale_items', 'unit_cost_fc', 'INTEGER NOT NULL DEFAULT 0');
+db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');

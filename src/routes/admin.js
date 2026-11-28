@@ -7,6 +7,14 @@ import { notifyNewCode, notifyMerchant } from '../notify.js';
 import { hash, normPhone, checkPassword, revokeAllFor } from '../auth.js';
 import { createShipment, mustGet, move, depotScan, amountDue, confirmPayment, renewOtp } from '../shipments.js';
 import { createDriver, decide } from '../drivers.js';
+import { searchSales } from './agency.js';
+import { cleanBarcode, grossProfit, receiptNo, imageType } from '../pos.js';
+import { dataDir } from '../db.js';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
 
 const r = express.Router();
 const int = (v) => Math.round(Number(v) || 0);
@@ -24,6 +32,15 @@ r.get('/dashboard', (_req, res) => {
     payouts_due_fc: c("SELECT COALESCE(SUM(amount_fc),0) n FROM payouts WHERE status = 'a_reverser'"),
     revenue_today_fc: c("SELECT COALESCE(SUM(price_fc),0) n FROM shipments WHERE date(created_at) = date('now') AND status != 'annule'"),
     sales_today_fc: c("SELECT COALESCE(SUM(total_fc),0) n FROM sales WHERE date(created_at) = date('now')"),
+    // Caisse au comptoir (POS)
+    total_products: c('SELECT COUNT(*) n FROM products WHERE active = 1'),
+    total_stock: c('SELECT COALESCE(SUM(st.qty),0) n FROM stock st JOIN products p ON p.id = st.product_id WHERE p.active = 1 AND p.is_service = 0'),
+    stock_value_fc: stockValue(),
+    transactions_today: c("SELECT COUNT(*) n FROM sales WHERE date(created_at) = date('now')"),
+    low_stock: lowStock(),
+    recent_sales: db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.pay_method, x.created_at FROM sales x JOIN agencies a ON a.id = x.agency_id
+      ORDER BY x.id DESC LIMIT 5`).all().map((x) => ({ ...x, receipt_no: receiptNo(x.id) })),
+    seller_pin_set: !!setting('seller_pin_hash'),
     by_status: db.prepare('SELECT status, COUNT(*) n FROM shipments GROUP BY status').all(),
     drivers: db.prepare(`SELECT u.id, u.name, u.zone, u.last_lat, u.last_lng, u.last_seen,
       (SELECT COUNT(*) FROM shipments s WHERE s.driver_id = u.id AND s.status IN ('cree','ramasse','au_depot','en_livraison','echec')) open,
@@ -31,6 +48,14 @@ r.get('/dashboard', (_req, res) => {
       FROM users u WHERE u.role = 'livreur' AND u.active = 1 ORDER BY u.name`).all()
   });
 });
+
+// Valeur du stock : quantité × prix d'achat (ou prix de vente si pas de prix d'achat).
+const stockValue = () => db.prepare(`SELECT COALESCE(SUM(st.qty * CASE WHEN COALESCE(p.purchase_price_fc,0) > 0 THEN p.purchase_price_fc ELSE p.price_fc END),0) n
+  FROM stock st JOIN products p ON p.id = st.product_id WHERE p.active = 1 AND p.is_service = 0 AND st.qty > 0`).get().n;
+// Stock bas : quantité <= seuil d'alerte, par agence (agences actives, articles actifs, hors services).
+export const lowStock = () => db.prepare(`SELECT p.id product_id, p.name, p.barcode, p.photo_url, a.id agency_id, a.name agency_name, st.qty, p.min_stock
+  FROM stock st JOIN products p ON p.id = st.product_id JOIN agencies a ON a.id = st.agency_id
+  WHERE p.active = 1 AND p.is_service = 0 AND a.active = 1 AND st.qty <= p.min_stock ORDER BY st.qty, p.name`).all();
 
 // Paiements en attente (Mobile Money à vérifier sur le téléphone de l'entreprise).
 r.get('/payments', (_req, res) => res.json(db.prepare(`SELECT id, tracking, sender_name, sender_phone, recipient_name, recipient_phone, from_commune, to_commune, price_fc, cod_amount_fc,
@@ -166,7 +191,9 @@ r.post('/merchants/:id/settle-shipping', (req, res) => {
 // ----- Tarifs et réglages -----
 r.get('/rates', (_req, res) => res.json({
   rates: db.prepare('SELECT * FROM rates ORDER BY zone, CASE size WHEN \'petit\' THEN 0 WHEN \'moyen\' THEN 1 ELSE 2 END').all(),
-  settings: Object.fromEntries(db.prepare("SELECT key, value FROM settings WHERE key != 'jwt_secret'").all().map((x) => [x.key, x.value])),
+  // Jamais renvoyés : le secret des sessions et le code PIN vendeur (même haché).
+  settings: Object.fromEntries(db.prepare("SELECT key, value FROM settings WHERE key NOT IN ('jwt_secret', 'seller_pin_hash')").all().map((x) => [x.key, x.value])),
+  seller_pin_set: !!setting('seller_pin_hash'),
   communes: db.prepare('SELECT * FROM communes ORDER BY secteur, name').all(),
   // Voyant seulement : aucun identifiant ni mot de passe SMTP n'est jamais renvoyé.
   email_configured: !!process.env.SMTP_HOST
@@ -177,7 +204,7 @@ r.put('/rates', (req, res) => {
       if (int(x.price_fc) <= 0) fail(400, 'Prix invalide');
       db.prepare('UPDATE rates SET price_fc = ? WHERE zone = ? AND size = ?').run(int(x.price_fc), int(x.zone), x.size);
     }
-    const allowed = ['company_name', 'express_supplement_fc', 'retry_fee_fc', 'insurance_pct', 'driver_share_salarie_pct', 'driver_share_independant_pct', 'relay_commission_pct',
+    const allowed = ['company_name', 'company_address', 'company_phone', 'express_supplement_fc', 'retry_fee_fc', 'insurance_pct', 'driver_share_salarie_pct', 'driver_share_independant_pct', 'relay_commission_pct',
       'base_petit_fc', 'base_moyen_fc', 'base_grand_fc', 'fuel_price_fc', 'fuel_l_per_km', 'minute_fc', 'speed_normal_kmh', 'speed_rush_kmh',
       'rush_hours', 'road_factor', 'momo_mpesa', 'momo_orange', 'momo_airtel', 'carto_api_key'];
     for (const [k, v] of Object.entries(req.body.settings || {})) {
@@ -210,25 +237,90 @@ r.patch('/agencies/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-// ----- Articles et services -----
+// ----- Articles et services (avec code-barres, photo, prix d'achat, seuil d'alerte) -----
+const PHOTO_DIR = path.join(dataDir, 'product-photos');
+const photoUpload = multer({
+  storage: multer.diskStorage({ destination: PHOTO_DIR, filename: (_q, _f, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.img`) }),
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_q, f, cb) => cb(null, /^image\/(jpeg|png|webp|heic|heif)$/.test(f.mimetype))
+});
+const dropPhoto = (name) => { if (name && /^[\w.-]+$/.test(name)) fs.unlink(path.join(PHOTO_DIR, name), () => {}); };
+const PRODUCT_COLS = 'p.id, p.name, p.category, p.price_fc, p.is_service, p.active, p.barcode, p.purchase_price_fc, p.photo_url, p.min_stock, p.description';
 r.get('/products', (_req, res) => res.json({
-  products: db.prepare('SELECT * FROM products ORDER BY category, name').all(),
+  products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all(),
   stock: db.prepare('SELECT * FROM stock').all()
 }));
+r.get('/products/barcode/:code', (req, res) => {
+  const p = db.prepare(`SELECT ${PRODUCT_COLS} FROM products p WHERE p.barcode = ?`).get(cleanBarcode(req.params.code));
+  if (!p) fail(404, 'Produit introuvable — vérifiez le code ou ajoutez le produit');
+  res.json(p);
+});
+function productFields(b, partial) {
+  const out = {};
+  const has = (k) => !partial || k in b;
+  if (has('name')) { const v = String(b.name ?? '').trim(); if (!v) fail(400, 'Nom obligatoire'); out.name = v.slice(0, 120); }
+  if (has('category')) { const v = String(b.category ?? '').trim(); if (!v) fail(400, 'Catégorie obligatoire'); out.category = v.slice(0, 60); }
+  if (has('price_fc')) { if (int(b.price_fc) <= 0) fail(400, 'Prix de vente obligatoire'); out.price_fc = int(b.price_fc); }
+  if ('purchase_price_fc' in b) { if (int(b.purchase_price_fc) < 0) fail(400, 'Prix d’achat invalide'); out.purchase_price_fc = int(b.purchase_price_fc); }
+  if ('min_stock' in b) { if (int(b.min_stock) < 0) fail(400, 'Seuil d’alerte invalide'); out.min_stock = int(b.min_stock); }
+  if ('description' in b) out.description = String(b.description ?? '').trim().slice(0, 500) || null;
+  if ('barcode' in b) out.barcode = cleanBarcode(b.barcode);
+  if ('is_service' in b) out.is_service = b.is_service ? 1 : 0;
+  if ('active' in b) out.active = b.active ? 1 : 0;
+  return out;
+}
+const barcodeTaken = (code, id = 0) => code && db.prepare('SELECT name FROM products WHERE barcode = ? AND id != ?').get(code, id);
 r.post('/products', (req, res) => {
   const b = req.body;
   if (!b.name || !b.category || int(b.price_fc) <= 0) fail(400, 'Nom, catégorie et prix obligatoires');
+  const f = productFields(b, false);
+  const dup = barcodeTaken(f.barcode); if (dup) fail(409, `Ce code-barres est déjà utilisé par « ${dup.name} »`);
+  const initial = int(b.initial_qty);
+  if (initial < 0 || initial > 100000) fail(400, 'Stock initial invalide');
   const id = tx(() => {
-    const pid = db.prepare('INSERT INTO products (name, category, price_fc, is_service) VALUES (?, ?, ?, ?)').run(b.name, b.category, int(b.price_fc), b.is_service ? 1 : 0).lastInsertRowid;
-    if (!b.is_service) for (const a of db.prepare('SELECT id FROM agencies').all()) db.prepare('INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, 0)').run(a.id, pid);
+    const pid = db.prepare(`INSERT INTO products (name, category, price_fc, is_service, barcode, purchase_price_fc, min_stock, description)
+      VALUES (@name, @category, @price_fc, @is_service, @barcode, @purchase_price_fc, @min_stock, @description)`)
+      .run({ is_service: 0, barcode: null, purchase_price_fc: 0, min_stock: 5, description: null, ...f }).lastInsertRowid;
+    if (!f.is_service) {
+      for (const a of db.prepare('SELECT id FROM agencies').all()) db.prepare('INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, 0)').run(a.id, pid);
+      if (initial) {
+        // Le stock initial va dans l'agence de l'administrateur, ou l'agence choisie.
+        const aid = int(b.agency_id) || req.user.agency_id || db.prepare('SELECT id FROM agencies WHERE active = 1 ORDER BY id').get()?.id;
+        if (!db.prepare('SELECT 1 FROM agencies WHERE id = ?').get(aid)) fail(400, 'Choisissez l’agence du stock initial');
+        db.prepare('UPDATE stock SET qty = ? WHERE agency_id = ? AND product_id = ?').run(initial, aid, pid);
+      }
+    }
     return pid;
   })();
   res.status(201).json({ id });
 });
 r.patch('/products/:id', (req, res) => {
-  if ('price_fc' in req.body) db.prepare('UPDATE products SET price_fc = ? WHERE id = ?').run(int(req.body.price_fc), req.params.id);
-  if ('active' in req.body) db.prepare('UPDATE products SET active = ? WHERE id = ?').run(req.body.active ? 1 : 0, req.params.id);
-  if ('name' in req.body) db.prepare('UPDATE products SET name = ? WHERE id = ?').run(String(req.body.name), req.params.id);
+  const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+  const f = productFields(req.body, true);
+  const dup = barcodeTaken(f.barcode, p.id); if (dup) fail(409, `Ce code-barres est déjà utilisé par « ${dup.name} »`);
+  const keys = Object.keys(f).filter((k) => k !== 'is_service');
+  if (keys.length) db.prepare(`UPDATE products SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...f, id: p.id });
+  res.json({ ok: true });
+});
+// Photo : sert à reconnaître l'article dans le stock. Visible seulement par le personnel connecté, JAMAIS publiée en ligne.
+r.post('/products/:id/photo', photoUpload.single('photo'), (req, res) => {
+  try {
+    const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+    if (!req.file) fail(400, 'Choisissez une photo (JPEG, PNG, WebP ou HEIC)');
+    const type = imageType(req.file.path);
+    if (!type) fail(400, 'La photo doit être une image JPEG, PNG, WebP ou HEIC');
+    const name = req.file.filename.replace(/\.img$/, `.${type}`);
+    fs.renameSync(req.file.path, path.join(PHOTO_DIR, name));
+    req.file.path = path.join(PHOTO_DIR, name);
+    db.prepare('UPDATE products SET photo_url = ? WHERE id = ?').run(name, p.id);
+    dropPhoto(p.photo_url);
+    res.json({ photo_url: name });
+  } catch (e) { if (req.file) fs.unlink(req.file.path, () => {}); throw e; }
+});
+r.delete('/products/:id/photo', (req, res) => {
+  const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+  db.prepare('UPDATE products SET photo_url = NULL WHERE id = ?').run(p.id);
+  dropPhoto(p.photo_url);
   res.json({ ok: true });
 });
 // Réception de marchandise dans une agence (+) ou correction (-).
@@ -316,6 +408,51 @@ r.get('/notifications', (req, res) => {
   res.json(db.prepare(`SELECT n.*, s.tracking, m.name merchant_name FROM notifications n
     LEFT JOIN shipments s ON s.id = n.shipment_id LEFT JOIN merchants m ON m.id = n.merchant_id
     ${ch ? 'WHERE n.channel = ?' : ''} ORDER BY n.id DESC LIMIT 200`).all(...(ch ? [ch] : [])));
+});
+
+// ----- Caisse au comptoir : rapports, historique -----
+const PERIODS = { today: 0, week: 6, month: 29 };
+export function salesReport(period = 'today') {
+  const days = PERIODS[period] ?? 0;
+  const since = `date('now','-${days} day')`;
+  const one = (sql) => db.prepare(sql).get();
+  const s = one(`SELECT COUNT(*) transactions, COALESCE(SUM(total_fc),0) revenue FROM sales WHERE date(created_at) >= ${since}`);
+  const it = one(`SELECT COALESCE(SUM(i.qty),0) sold, COALESCE(SUM(i.qty * i.unit_cost_fc),0) cogs FROM sale_items i JOIN sales x ON x.id = i.sale_id
+    WHERE date(x.created_at) >= ${since}`);
+  const byDay = db.prepare(`SELECT date(created_at) day, COUNT(*) transactions, SUM(total_fc) revenue_fc FROM sales
+    WHERE date(created_at) >= ${since} GROUP BY day ORDER BY day`).all();
+  // Tous les jours de la période, même sans vente (graphique sans trou).
+  const series = [];
+  for (let d = days; d >= 0; d--) {
+    const day = db.prepare(`SELECT date('now', ?) d`).get(`-${d} day`).d;
+    const row = byDay.find((x) => x.day === day);
+    series.push({ day, transactions: row?.transactions || 0, revenue_fc: row?.revenue_fc || 0 });
+  }
+  return {
+    period: PERIODS[period] === undefined ? 'today' : period,
+    total_sales_fc: s.revenue, revenue_fc: s.revenue, transactions: s.transactions, products_sold: it.sold,
+    stock_value_fc: stockValue(), cogs_fc: it.cogs, gross_profit_fc: grossProfit(s.revenue, it.cogs), by_day: series
+  };
+}
+r.get('/report-sales', (req, res) => res.json(salesReport(req.query.period)));
+r.get('/sales', (req, res) => res.json(searchSales(req.query)));
+
+// ----- Mode vendeur : code PIN à 4 chiffres (haché comme les mots de passe) -----
+const PIN = /^\d{4}$/;
+r.put('/seller-pin', limits.sensitive, async (req, res) => {
+  const { pin, old_pin } = req.body || {};
+  if (!PIN.test(String(pin || ''))) fail(400, 'Le code PIN doit avoir 4 chiffres');
+  const cur = setting('seller_pin_hash');
+  if (cur && !(await bcrypt.compare(String(old_pin || ''), cur))) fail(403, 'Ancien code PIN incorrect');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('seller_pin_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(await bcrypt.hash(String(pin), 12));
+  res.json({ ok: true });
+});
+r.post('/seller-pin/check', limits.sensitive, async (req, res) => {
+  const cur = setting('seller_pin_hash');
+  if (!cur) fail(409, 'Définissez d’abord un code PIN');
+  if (!(await bcrypt.compare(String(req.body?.pin || ''), cur))) fail(403, 'Code PIN incorrect');
+  res.json({ ok: true });
 });
 
 // Rapport par jour sur 30 jours

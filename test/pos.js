@@ -1,0 +1,180 @@
+// Tests de la caisse au comptoir (POS) : calculs, stock en transaction, stock bas, bénéfice, scan, reçu, historique, PIN.
+// Lance : npm test   (base de données temporaire, rien n'est touché)
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+// Base temporaire AVANT tout import du code (src/pos.js charge la base de données).
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-pos-'));
+Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
+const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg } = await import('../src/pos.js');
+
+let passed = 0;
+const check = async (name, fn) => { await fn(); passed++; console.log(`  ✓ ${name}`); };
+const throws = (fn, status, re) => assert.throws(fn, (e) => e.status === status && re.test(e.message));
+
+try {
+  console.log('Caisse : calculs');
+  await check('total = lignes − remise, monnaie rendue, blocage si le montant reçu est trop petit', () => {
+    assert.deepEqual(checkout({ subtotal: 12000, discount: 1000, method: 'cash', received: 20000 }),
+      { subtotal: 12000, discount: 1000, total: 11000, received: 20000, change: 9000 });
+    assert.equal(checkout({ subtotal: 5000, method: 'cash', received: 5000 }).change, 0);
+    throws(() => checkout({ subtotal: 12000, discount: 1000, method: 'cash', received: 10000 }), 400, /insuffisant.*1\s000 FC/);
+    throws(() => checkout({ subtotal: 5000, discount: 6000, method: 'cash', received: 9000 }), 400, /remise/i);
+    throws(() => checkout({ subtotal: 5000, discount: -1, method: 'cash' }), 400, /Remise invalide/);
+    throws(() => checkout({ subtotal: 5000, method: 'paypal' }), 400, /paiement/);
+    // Mobile Money / carte : le montant payé ; sans saisie, c'est le total ; trop-perçu → monnaie
+    assert.deepEqual(checkout({ subtotal: 8000, method: 'mpesa' }), { subtotal: 8000, discount: 0, total: 8000, received: 8000, change: 0 });
+    assert.equal(checkout({ subtotal: 8000, method: 'airtel', received: 8500 }).change, 500);
+    assert.equal(checkout({ subtotal: 8000, method: 'carte', received: '' }).total, 8000);
+  });
+  await check('n° de reçu #000001, recherche par n° ou par date', () => {
+    assert.equal(receiptNo(1), '#000001'); assert.equal(receiptNo(1234567), '#1234567');
+    assert.deepEqual(parseSaleQuery('#000012'), { id: 12 }); assert.deepEqual(parseSaleQuery('12'), { id: 12 });
+    assert.deepEqual(parseSaleQuery('2026-11-28'), { day: '2026-11-28' }); assert.deepEqual(parseSaleQuery('8/11/2026'), { day: '2026-11-08' });
+    assert.deepEqual(parseSaleQuery(''), {}); assert.ok(parseSaleQuery('abc').none);
+  });
+  await check('stock bas (quantité <= seuil), bénéfice (chiffre d’affaires − coût d’achat), code-barres', () => {
+    assert.equal(isLowStock(5, 5), true); assert.equal(isLowStock(6, 5), false); assert.equal(isLowStock(0, 0), true);
+    assert.equal(grossProfit(50000, 32000), 18000); assert.equal(grossProfit(1000, 1500), -500);
+    assert.equal(cleanBarcode(' 6 001234 567890 '), '6001234567890'); assert.equal(cleanBarcode(''), null);
+    throws(() => cleanBarcode('<script>'), 400, /Code-barres invalide/);
+    const svg = code128Svg('#000001');
+    assert.match(svg, /^<svg/); assert.ok((svg.match(/<rect /g) || []).length > 20);
+  });
+
+  // ----- Avec le serveur et une base temporaire -----
+  const { app } = await import('../src/server.js');
+  const server = app.listen(0);
+  const base = `http://localhost:${server.address().port}`;
+  const client = () => {
+    let cookie = '';
+    const call = async (method, url, body, isForm) => {
+      const res = await fetch(base + url, { method, headers: { ...(cookie ? { cookie } : {}), ...(body && !isForm ? { 'content-type': 'application/json' } : {}) },
+        body: body ? (isForm ? body : JSON.stringify(body)) : undefined });
+      const set = res.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+      const ct = res.headers.get('content-type') || '';
+      return { status: res.status, data: ct.includes('json') ? await res.json() : await res.text(), type: ct };
+    };
+    const ok = async (...a) => { const r = await call(...a); if (r.status >= 400) throw new Error(`${a[0]} ${a[1]} → ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
+    return { call, ok, login: (phone, password) => ok('POST', '/api/login', { phone, password }) };
+  };
+  const admin = client(), agent = client(), pub = client();
+  try {
+    await admin.login('0800000000', 'admin123'); await agent.login('0830000001', 'demo123');
+    const info0 = await agent.ok('GET', '/api/agency/info');
+    const agencyId = info0.agency.id;
+    console.log('Caisse : produits, scan, vente');
+    let crackers, starch;
+    await check('produit avec code-barres, prix d’achat, seuil, stock initial dans l’agence choisie ; code-barres en double refusé', async () => {
+      const c = await admin.ok('POST', '/api/admin/products', { name: 'Biscuits crackers', category: 'Fournitures', price_fc: 2500, purchase_price_fc: 1500,
+        barcode: '6001087340869', min_stock: 3, description: 'Paquet 200 g', initial_qty: 6, agency_id: agencyId });
+      const s = await admin.ok('POST', '/api/admin/products', { name: 'Spray amidon', category: 'Fournitures', price_fc: 6000, purchase_price_fc: 4000,
+        barcode: '6009801234567', min_stock: 2, initial_qty: 4, agency_id: agencyId });
+      const dup = await admin.call('POST', '/api/admin/products', { name: 'X', category: 'Fournitures', price_fc: 100, barcode: '6001087340869' });
+      assert.equal(dup.status, 409); assert.match(dup.data.error, /Biscuits crackers/);
+      await admin.ok('PATCH', `/api/admin/products/${s.id}`, { category: 'Emballage', description: 'Flacon 500 ml' });
+      const all = await admin.ok('GET', '/api/admin/products');
+      starch = all.products.find((p) => p.id === s.id); crackers = all.products.find((p) => p.id === c.id);
+      assert.equal(starch.category, 'Emballage'); assert.equal(crackers.purchase_price_fc, 1500); assert.equal(crackers.min_stock, 3);
+      assert.equal(all.stock.find((x) => x.product_id === c.id && x.agency_id === agencyId).qty, 6);
+      assert.equal(all.stock.filter((x) => x.product_id === c.id && x.agency_id !== agencyId).every((x) => x.qty === 0), true);
+    });
+    await check('scan à la caisse : article trouvé dans le stock de l’agence ; code inconnu → message clair', async () => {
+      const p = await agent.ok('GET', '/api/agency/products/barcode/6001087340869');
+      assert.equal(p.name, 'Biscuits crackers'); assert.equal(p.qty, 6);
+      const none = await agent.call('GET', '/api/agency/products/barcode/0000000000000');
+      assert.equal(none.status, 404); assert.equal(none.data.error, 'Produit introuvable — vérifiez le code ou ajoutez le produit');
+      assert.equal((await agent.call('GET', '/api/agency/products/barcode/%3Cx%3E')).status, 400);
+    });
+    let saleId;
+    await check('vente : remise, montant reçu, monnaie ; stock baissé ; caisse = total', async () => {
+      const s = await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', discount_fc: 1000, amount_received_fc: 20000,
+        items: [{ product_id: crackers.id, qty: 2 }, { product_id: starch.id, qty: 1 }] });
+      saleId = s.id;
+      assert.equal(s.subtotal_fc, 11000); assert.equal(s.total_fc, 10000); assert.equal(s.change_fc, 10000); assert.equal(s.receipt_no, receiptNo(s.id));
+      const info = await agent.ok('GET', '/api/agency/info');
+      assert.equal(info.products.find((p) => p.id === crackers.id).qty, 4); assert.equal(info.products.find((p) => p.id === starch.id).qty, 3);
+      assert.equal(info.cash.filter((c) => c.kind === 'vente' && c.method === 'cash').reduce((t, c) => t + c.total, 0), 10000);
+      const card = await agent.ok('POST', '/api/agency/sales', { pay_method: 'carte', items: [{ product_id: starch.id, qty: 1 }] });
+      assert.equal(card.total_fc, 6000); assert.equal(card.change_fc, 0);
+    });
+    await check('stock en transaction : montant insuffisant ou stock insuffisant → rien n’est vendu, rien ne bouge', async () => {
+      const before = (await agent.ok('GET', '/api/agency/info')).products;
+      const q = (ps, id) => ps.find((p) => p.id === id).qty;
+      const r1 = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 1000, items: [{ product_id: crackers.id, qty: 1 }] });
+      assert.equal(r1.status, 400); assert.match(r1.data.error, /Montant reçu insuffisant/);
+      const r2 = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 900000,
+        items: [{ product_id: crackers.id, qty: 1 }, { product_id: starch.id, qty: 99 }] });
+      assert.equal(r2.status, 409);
+      const after = (await agent.ok('GET', '/api/agency/info')).products;
+      assert.equal(q(after, crackers.id), q(before, crackers.id)); assert.equal(q(after, starch.id), q(before, starch.id));
+    });
+    await check('reçu : #000001, adresse, téléphone, sous-total, remise, reçu, monnaie, code-barres, partage', async () => {
+      await admin.ok('PUT', '/api/admin/rates', { settings: { company_address: 'Av. du Commerce 12, Gombe', company_phone: '+243 81 000 0000' } });
+      const r = await agent.call('GET', `/api/agency/sales/${saleId}/recu`);
+      assert.equal(r.status, 200); r.data = r.data.replace(/[\u202f\u00a0]/g, ' ');
+      for (const t of [receiptNo(saleId), 'Av. du Commerce 12, Gombe', '+243 81 000 0000', 'Sous-total', '11 000 FC', 'Remise', '1 000 FC', 'Montant reçu', '20 000 FC',
+        'Monnaie rendue', '10 000 FC', 'Merci de votre achat !', '<svg', 'data-share', 'data-print', 'Nouvelle vente', 'Espèces']) assert.ok(r.data.includes(t), t);
+      assert.match(r.data, /<script nonce="[^"]+">/);
+    });
+    console.log('Caisse : tableau de bord, rapports, historique');
+    await check('stock bas (qty <= seuil) dans le tableau de bord ; chiffres POS', async () => {
+      await agent.ok('POST', '/api/agency/sales', { pay_method: 'mpesa', items: [{ product_id: crackers.id, qty: 2 }] }); // reste 2 <= 3
+      const d = await admin.ok('GET', '/api/admin/dashboard');
+      assert.ok(d.low_stock.some((x) => x.product_id === crackers.id && x.agency_id === agencyId && x.qty === 2));
+      assert.ok(d.low_stock.some((x) => x.product_id === starch.id && x.qty === 2 && x.min_stock === 2)); // 2 restants, seuil 2 → bas aussi
+      assert.ok(!d.low_stock.some((x) => x.product_id === starch.id && x.agency_id !== agencyId && x.qty > x.min_stock));
+      assert.ok(d.total_products > 20); assert.ok(d.total_stock > 0); assert.ok(d.stock_value_fc > 0);
+      assert.equal(d.transactions_today, 3);
+      assert.equal(d.recent_sales[0].receipt_no.length, 7);
+    });
+    await check('rapport : chiffre d’affaires, coût d’achat, bénéfice brut, tendance par jour', async () => {
+      const r = await admin.ok('GET', '/api/admin/report-sales?period=today');
+      // ventes : 10 000 (crackers ×2 + spray − 1 000), 6 000 (spray), 5 000 (crackers ×2)
+      assert.equal(r.revenue_fc, 21000); assert.equal(r.transactions, 3); assert.equal(r.products_sold, 6);
+      assert.equal(r.cogs_fc, 2 * 1500 + 4000 + 4000 + 2 * 1500); assert.equal(r.gross_profit_fc, 21000 - 14000);
+      const w = await admin.ok('GET', '/api/admin/report-sales?period=week'); assert.equal(w.by_day.length, 7);
+      const m = await admin.ok('GET', '/api/admin/report-sales?period=month'); assert.equal(m.by_day.length, 30); assert.equal(m.by_day.at(-1).revenue_fc, 21000);
+    });
+    await check('historique : recherche par n° de reçu ou par date (back-office et agence)', async () => {
+      const byNo = await admin.ok('GET', `/api/admin/sales?q=${encodeURIComponent(receiptNo(saleId))}`);
+      assert.equal(byNo.rows.length, 1); assert.equal(byNo.rows[0].total_fc, 10000);
+      const today = new Date().toISOString().slice(0, 10);
+      assert.equal((await admin.ok('GET', `/api/admin/sales?q=${today}`)).total, 3);
+      assert.equal((await admin.ok('GET', '/api/admin/sales?q=2001-01-01')).total, 0);
+      assert.equal((await agent.ok('GET', `/api/agency/sales?q=${saleId}`)).rows.length, 1);
+    });
+    console.log('Caisse : photo, mode vendeur');
+    await check('photo du produit : enregistrée, visible seulement par le personnel connecté', async () => {
+      const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+      const fd = new FormData(); fd.append('photo', new Blob([png], { type: 'image/png' }), 'p.png');
+      const r = await admin.ok('POST', `/api/admin/products/${crackers.id}/photo`, fd, true);
+      assert.match(r.photo_url, /\.png$/);
+      assert.equal((await agent.call('GET', `/product-photos/${r.photo_url}`)).status, 200);
+      assert.equal((await pub.call('GET', `/product-photos/${r.photo_url}`)).status, 401);
+      const bad = new FormData(); bad.append('photo', new Blob([Buffer.from('pas une image')], { type: 'image/png' }), 'x.png');
+      assert.equal((await admin.call('POST', `/api/admin/products/${crackers.id}/photo`, bad, true)).status, 400);
+      await admin.ok('DELETE', `/api/admin/products/${crackers.id}/photo`);
+    });
+    await check('code PIN vendeur : 4 chiffres, haché, jamais renvoyé, changement avec l’ancien PIN', async () => {
+      assert.equal((await admin.ok('GET', '/api/admin/rates')).seller_pin_set, false);
+      assert.equal((await admin.call('POST', '/api/admin/seller-pin/check', { pin: '1234' })).status, 409);
+      assert.equal((await admin.call('PUT', '/api/admin/seller-pin', { pin: '12a4' })).status, 400);
+      await admin.ok('PUT', '/api/admin/seller-pin', { pin: '2468' });
+      const rates = await admin.ok('GET', '/api/admin/rates');
+      assert.equal(rates.seller_pin_set, true); assert.ok(!('seller_pin_hash' in rates.settings));
+      assert.equal((await admin.call('POST', '/api/admin/seller-pin/check', { pin: '1111' })).status, 403);
+      await admin.ok('POST', '/api/admin/seller-pin/check', { pin: '2468' });
+      assert.equal((await admin.call('PUT', '/api/admin/seller-pin', { pin: '1357', old_pin: '0000' })).status, 403);
+      await admin.ok('PUT', '/api/admin/seller-pin', { pin: '1357', old_pin: '2468' });
+      await admin.ok('POST', '/api/admin/seller-pin/check', { pin: '1357' });
+      assert.equal((await agent.call('PUT', '/api/admin/seller-pin', { pin: '0000' })).status, 403); // l'agent ne règle pas le PIN
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  console.log(`\nCaisse au comptoir : ${passed} contrôles réussis.`);
+} catch (e) {
+  console.error('\nÉCHEC :', e.message);
+  process.exitCode = 1;
+}

@@ -7,6 +7,7 @@ import helmet from 'helmet';
 import { limits } from './limits.js';
 import QRCode from 'qrcode';
 import { db, setting, dataDir } from './db.js';
+import { startNotificationCleanup } from './cleanup.js';
 import { ensureBase, seedDemo } from './seed.js';
 import { authenticate, need, login, publicUser, hash, normPhone, cookieOptions, signToken, revoke, revokeAllFor, checkPassword, verifyPassword } from './auth.js';
 import { quote, fail, STATUS_LABELS, HttpError } from './logic.js';
@@ -296,5 +297,6 @@ app.use((err, req, res, _next) => {
 
 const port = Number(process.env.PORT) || 3000;
 if (process.env.NO_LISTEN !== '1') {
+  startNotificationCleanup(); // historique des notifications : effacé après 30 jours (au démarrage, puis chaque jour)
   app.listen(port, () => console.log(`${setting('company_name', 'Fenix Delivery')} en marche sur http://localhost:${port}`));
 }

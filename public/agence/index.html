@@ -156,10 +156,23 @@
   <div class="spread"><span class="label" style="font-size:13px">Total</span><strong id="payTotal" style="font-size:26px"></strong></div>
   <div class="label">Moyen de paiement</div><div class="pills" id="payMethod"></div>
   <p id="payHint" class="tiny muted" style="margin:0"></p>
+  <div id="momoBox" class="stack hidden" style="gap:10px">
+    <div class="chip" id="momoNum" style="justify-content:center"></div>
+    <label class="f">Téléphone du client qui a payé (obligatoire)<input id="payPhone" type="tel" inputmode="tel" autocomplete="off" placeholder="Numéro lu sur la notification" maxlength="20"></label>
+    <label class="f">Référence de la transaction<input id="payRef" autocomplete="off" placeholder="Référence reçue par SMS" maxlength="80"></label>
+    <label class="photo-pick" id="proofPick" style="min-height:110px">
+      <span id="proofPrev"><span style="font-size:26px" aria-hidden="true">📷</span></span>
+      <strong id="proofT">Photo de la notification</strong>
+      <span class="tiny muted" id="proofS">Obligatoire : photographiez le SMS de paiement sur le téléphone de l'entreprise, ou choisissez l'image</span>
+      <input type="file" accept="image/*" id="proofFile" class="hidden">
+      <button type="button" class="x hidden" id="proofX" aria-label="Retirer la photo">×</button>
+    </label>
+  </div>
   <label class="f">Montant reçu (FC)<input id="payReceived" type="number" min="0" step="1" inputmode="numeric" required></label>
   <div class="spread"><span>Monnaie à rendre</span><span id="payChange" class="change">0 FC</span></div>
   <div id="payErr" class="pos-banner err hidden" role="alert"></div>
   <button class="primary big" id="payGo" type="submit">Confirmer / Encaisser</button>
+  <p id="proofMsg" class="tiny hidden" role="alert" style="margin:-4px 0 0;color:var(--bad);font-weight:600"></p>
   <button class="blue big" id="payMore" type="button">Scanner un autre article</button>
 </form></dialog>
 <dialog id="pinDlg"><form id="pinForm" class="card stack" method="dialog">

@@ -327,7 +327,11 @@ try {
     const carton = info.products.find((p) => p.name === 'Carton moyen');
     const photos = info.products.find((p) => p.name.startsWith('Photos passeport'));
     assert.equal(carton.qty, 40);
-    const sale = await agent.ok('POST', '/api/agency/sales', { pay_method: 'mpesa', items: [{ product_id: carton.id, qty: 2 }, { product_id: photos.id, qty: 1 }] });
+    // Mobile Money : photo de la notification obligatoire (règle de l'entreprise).
+    const fd = new FormData();
+    fd.append('data', JSON.stringify({ pay_method: 'mpesa', payment_ref: 'MP123', payer_phone: '0812345678', items: [{ product_id: carton.id, qty: 2 }, { product_id: photos.id, qty: 1 }] }));
+    fd.append('proof', new Blob([Buffer.from('ffd8ffe000104a464946', 'hex')], { type: 'image/jpeg' }), 'notif.jpg');
+    const sale = await agent.ok('POST', '/api/agency/sales', fd, true);
     assert.equal(sale.total_fc, 2 * 2500 + 5000);
     const after = await agent.ok('GET', '/api/agency/info');
     assert.equal(after.products.find((p) => p.id === carton.id).qty, 38);

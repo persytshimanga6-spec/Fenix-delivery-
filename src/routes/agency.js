@@ -6,7 +6,25 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
-import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine } from '../pos.js';
+import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType } from '../pos.js';
+import { dataDir } from '../db.js';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+
+// Preuves de paiement Mobile Money (photo de la notification) : fichiers internes, jamais publics.
+export const PROOF_DIR = path.join(dataDir, 'payment-proofs');
+const proofUpload = multer({
+  storage: multer.diskStorage({ destination: PROOF_DIR, filename: (_q, _f, cb) => cb(null, `tmp-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`) }),
+  limits: { fileSize: 6 * 1024 * 1024, files: 1 },
+  fileFilter: (_q, f, cb) => cb(null, /^image\/(jpeg|png|webp|heic|heif)$/.test(f.mimetype))
+});
+export function sendProof(res, sale) {
+  if (!sale?.payment_proof || !/^[\w.-]+$/.test(sale.payment_proof)) fail(404, 'Pas de preuve pour cette vente');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.sendFile(path.join(PROOF_DIR, sale.payment_proof), (err) => { if (err && !res.headersSent) res.status(404).json({ error: 'Preuve introuvable' }); });
+}
 
 const r = express.Router();
 
@@ -75,9 +93,22 @@ r.get('/products/barcode/:code', (req, res) => {
 });
 
 // Vente d'articles et de services : tout passe par l'écran d'encaissement (remise % par ligne, montant reçu, monnaie).
-r.post('/sales', (req, res) => {
+// Paiement Mobile Money : la photo de la notification est OBLIGATOIRE (règle de l'entreprise), même si l'écran est contourné.
+r.post('/sales', proofUpload.single('proof'), (req, res) => {
+  const file = req.file;
+  try {
+  // Envoi avec photo (multipart) : la vente est dans le champ « data » (JSON).
+  if (typeof req.body?.data === 'string') { try { req.body = JSON.parse(req.body.data); } catch { fail(400, 'Vente illisible'); } }
   const items = (req.body.items || []).filter((i) => Number(i.qty) > 0);
   if (!items.length) fail(400, 'Panier vide');
+  const mobile = MOBILE.includes(req.body.pay_method);
+  let proofType = null;
+  if (file) { proofType = imageType(file.path); if (!proofType) fail(400, 'La preuve doit être une photo (JPEG, PNG, WebP ou HEIC)'); }
+  if (mobile && !file) fail(400, 'Photo de la notification Mobile Money obligatoire : joignez-la pour confirmer la vente');
+  // Téléphone du client qui a payé, lu sur la notification : obligatoire aussi pour le Mobile Money.
+  const payer = String(req.body.payer_phone ?? '').replace(/[^\d+]/g, '').slice(0, 20);
+  if (mobile && payer.replace(/\D/g, '').length < 9) fail(400, 'Téléphone du client qui a payé obligatoire (au moins 9 chiffres), lu sur la notification Mobile Money');
+  const ref = String(req.body.payment_ref ?? '').trim().slice(0, 80) || null;
   const sale = tx(() => {
     let subtotal = 0, discount = 0;
     const lines = items.map((i) => {
@@ -103,15 +134,25 @@ r.post('/sales', (req, res) => {
     // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
     db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
       .run(req.agency.id, sid, req.body.pay_method, c.total);
-    return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change };
+    let proof = null;
+    if (file && mobile) { // photo rangée sous le numéro de la vente
+      proof = `${String(sid).padStart(6, '0')}.${proofType}`;
+      fs.renameSync(file.path, path.join(PROOF_DIR, proof));
+    }
+    db.prepare('UPDATE sales SET payment_ref = ?, payment_proof = ?, payer_phone = ? WHERE id = ?').run(mobile ? ref : null, proof, mobile ? payer : null, sid);
+    return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change, proof: !!proof };
   })();
+  if (file && !sale.proof) fs.unlink(file.path, () => {}); // espèces / carte : pas de photo gardée
   res.status(201).json(sale);
+  } catch (e) { if (file) fs.unlink(file.path, () => {}); throw e; }
 });
+// Preuve d'une vente de CETTE agence (personnel connecté seulement).
+r.get('/sales/:id/proof', (req, res) => sendProof(res, db.prepare('SELECT payment_proof FROM sales WHERE id = ? AND agency_id = ?').get(req.params.id, req.agency.id)));
 
 // Historique des ventes de l'agence : recherche par n° de reçu ou par date.
 r.get('/sales', (req, res) => res.json(searchSales({ ...req.query, agency_id: req.agency.id })));
 
-export function searchSales({ q, from, to, agency_id, page = 1 }) {
+export function searchSales({ q, from, to, agency_id, page = 1, proof }) {
   const where = [], p = {};
   const f = parseSaleQuery(q);
   if (f.none) return { rows: [], total: 0, page: 1, pages: 1 };
@@ -121,12 +162,15 @@ export function searchSales({ q, from, to, agency_id, page = 1 }) {
   if (day(from)) { where.push('date(x.created_at) >= @from'); p.from = from; }
   if (day(to)) { where.push('date(x.created_at) <= @to'); p.to = to; }
   if (agency_id) { where.push('x.agency_id = @agency_id'); p.agency_id = Number(agency_id); }
+  if (proof === 'missing') where.push(`x.pay_method IN (${MOBILE.map((m) => `'${m}'`).join(',')}) AND (x.payment_proof IS NULL OR x.payer_phone IS NULL)`);
   const W = where.length ? 'WHERE ' + where.join(' AND ') : '';
   const total = db.prepare(`SELECT COUNT(*) n FROM sales x ${W}`).get(p).n;
   const per = 50, pages = Math.max(1, Math.ceil(total / per)), pg = Math.min(pages, Math.max(1, Math.round(Number(page) || 1)));
-  const rows = db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.discount_fc, x.pay_method, x.created_at, u.name seller
+  const rows = db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.discount_fc, x.pay_method, x.payment_ref, x.payer_phone, x.created_at, u.name seller,
+    x.payment_proof IS NOT NULL has_proof,
+    (SELECT GROUP_CONCAT(i.qty || ' × ' || pr.name, ', ') FROM sale_items i JOIN products pr ON pr.id = i.product_id WHERE i.sale_id = x.id) products
     FROM sales x JOIN agencies a ON a.id = x.agency_id LEFT JOIN users u ON u.id = x.user_id ${W} ORDER BY x.id DESC LIMIT ${per} OFFSET ${(pg - 1) * per}`).all(p)
-    .map((x) => ({ ...x, receipt_no: receiptNo(x.id) }));
+    .map((x) => ({ ...x, has_proof: !!x.has_proof, receipt_no: receiptNo(x.id), proof_missing: MOBILE.includes(x.pay_method) && (!x.has_proof || !x.payer_phone) }));
   return { rows, total, page: pg, pages };
 }
 
@@ -160,6 +204,8 @@ ${i.discount_fc ? `<div class="line r-disc"><span>Remise ${pctTxt(i.discount_pct
 <div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>
 <div class="line"><span>Monnaie rendue</span><span>${fc(s.change_fc)}</span></div>
 <div class="line"><span>Payé par</span><span>${esc(PAY_LABEL[s.pay_method] || s.pay_method)}</span></div>
+${s.payment_ref ? `<div class="line"><span>Référence</span><span>${esc(s.payment_ref)}</span></div>` : ''}
+${s.payment_proof ? '<div class="line"><span>Preuve de paiement</span><span>Preuve jointe</span></div>' : ''}
 <p class="r-thanks">Merci de votre achat !</p>
 <div class="r-code">${code128Svg(no)}<div class="r-no">${esc(no)}</div></div></div>
 <div class="receipt-tools noprint"><button type="button" data-share>Partager (WhatsApp…)</button><button type="button" data-print>Imprimer / PDF</button><a class="r-new" href="${esc(back)}" data-new>Nouvelle vente</a></div>

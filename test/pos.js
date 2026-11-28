@@ -85,6 +85,8 @@ try {
     return { call, ok, login: (phone, password) => ok('POST', '/api/login', { phone, password }) };
   };
   const admin = client(), agent = client(), pub = client();
+  const JPG = Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex');
+  const withProof = (data, file = JPG, type = 'image/jpeg') => { const fd = new FormData(); fd.append('data', JSON.stringify(data)); if (file) fd.append('proof', new Blob([file], { type }), 'notif.jpg'); return fd; };
   try {
     await admin.login('0800000000', 'admin123'); await agent.login('0830000001', 'demo123');
     const info0 = await agent.ok('GET', '/api/agency/info');
@@ -179,7 +181,7 @@ try {
     });
     console.log('Caisse : tableau de bord, rapports, historique');
     await check('stock bas (qty <= seuil) dans le tableau de bord ; chiffres POS', async () => {
-      await agent.ok('POST', '/api/agency/sales', { pay_method: 'mpesa', items: [{ product_id: crackers.id, qty: 2 }] }); // reste 2 <= 3
+      await agent.ok('POST', '/api/agency/sales', withProof({ pay_method: 'mpesa', payment_ref: 'MPX1', payer_phone: '0811111111', items: [{ product_id: crackers.id, qty: 2 }] }), true); // reste 2 <= 3
       const d = await admin.ok('GET', '/api/admin/dashboard');
       assert.ok(d.low_stock.some((x) => x.product_id === crackers.id && x.agency_id === agencyId && x.qty === 2));
       assert.ok(d.low_stock.some((x) => x.product_id === starch.id && x.qty === 2 && x.min_stock === 2)); // 2 restants, seuil 2 → bas aussi
@@ -203,6 +205,59 @@ try {
       assert.equal((await admin.ok('GET', `/api/admin/sales?q=${today}`)).total, 3);
       assert.equal((await admin.ok('GET', '/api/admin/sales?q=2001-01-01')).total, 0);
       assert.equal((await agent.ok('GET', `/api/agency/sales?q=${saleId}`)).rows.length, 1);
+    });
+    console.log('Caisse : preuve Mobile Money');
+    let proofSale;
+    await check('Mobile Money sans photo → refusé (400) et rien ne bouge ; espèces sans photo → normal', async () => {
+      const before = (await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty;
+      for (const m of ['mpesa', 'orange', 'airtel']) {
+        const r = await agent.call('POST', '/api/agency/sales', { pay_method: m, items: [{ product_id: starch.id, qty: 1 }] });
+        assert.equal(r.status, 400, m); assert.match(r.data.error, /Photo de la notification Mobile Money obligatoire/);
+        const r2 = await agent.call('POST', '/api/agency/sales', withProof({ pay_method: m, items: [{ product_id: starch.id, qty: 1 }] }, null), true);
+        assert.equal(r2.status, 400, m + ' multipart sans fichier');
+      }
+      // photo sans téléphone du client → refusé aussi
+      const noPhone = await agent.call('POST', '/api/agency/sales', withProof({ pay_method: 'orange', items: [{ product_id: starch.id, qty: 1 }] }), true);
+      assert.equal(noPhone.status, 400); assert.match(noPhone.data.error, /Téléphone du client qui a payé obligatoire/);
+      assert.equal((await agent.call('POST', '/api/agency/sales', withProof({ pay_method: 'orange', payer_phone: '12345', items: [{ product_id: starch.id, qty: 1 }] }), true)).status, 400);
+      const fake = await agent.call('POST', '/api/agency/sales', withProof({ pay_method: 'mpesa', payer_phone: '0811111111', items: [{ product_id: starch.id, qty: 1 }] }, Buffer.from('pas une image')), true);
+      assert.equal(fake.status, 400); assert.match(fake.data.error, /photo/);
+      assert.equal((await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty, before);
+    });
+    await check('Mobile Money avec photo : vente enregistrée avec moyen, référence et preuve ; photo interne', async () => {
+      const s = await agent.ok('POST', '/api/agency/sales', withProof({ pay_method: 'airtel', payment_ref: 'AIR-7788', payer_phone: '+243 99 777 8888', items: [{ product_id: starch.id, qty: 1 }] }), true);
+      proofSale = s.id; assert.equal(s.proof, true);
+      const { db } = await import('../src/db.js');
+      const row = db.prepare('SELECT pay_method, payment_ref, payment_proof FROM sales WHERE id = ?').get(s.id);
+      assert.deepEqual([row.pay_method, row.payment_ref], ['airtel', 'AIR-7788']);
+      assert.equal(db.prepare('SELECT payer_phone FROM sales WHERE id = ?').get(s.id).payer_phone, '+243997778888'); assert.equal(row.payment_proof, `${String(s.id).padStart(6, '0')}.jpg`);
+      assert.ok(fs.existsSync(path.join(dir, 'payment-proofs', row.payment_proof)));
+      // photo visible par le personnel connecté, jamais sans connexion
+      const img = await admin.call('GET', `/api/admin/sales/${s.id}/proof`); assert.equal(img.status, 200); assert.match(img.type, /image\/jpeg/);
+      assert.equal((await agent.call('GET', `/api/agency/sales/${s.id}/proof`)).status, 200);
+      assert.equal((await pub.call('GET', `/api/admin/sales/${s.id}/proof`)).status, 401);
+      assert.equal((await pub.call('GET', `/api/agency/sales/${s.id}/proof`)).status, 401);
+      assert.equal((await pub.call('GET', `/payment-proofs/${row.payment_proof}`)).status, 404);
+      // reçu du client : « Preuve jointe », jamais l'image
+      const recu = (await agent.call('GET', `/api/agency/sales/${s.id}/recu`)).data;
+      assert.match(recu, /Preuve jointe/); assert.match(recu, /AIR-7788/);
+      assert.ok(!recu.includes('/proof') && !recu.includes(row.payment_proof) && !/<img/.test(recu));
+      assert.ok(!recu.includes('997778888'), 'le téléphone du client n’est pas sur le reçu');
+      // espèces avec une photo jointe par erreur : vente normale, photo non gardée
+      const c = await agent.ok('POST', '/api/agency/sales', withProof({ pay_method: 'cash', items: [{ product_id: starch.id, qty: 1 }] }), true);
+      assert.equal(c.proof, false);
+      assert.equal(fs.readdirSync(path.join(dir, 'payment-proofs')).filter((f) => f.startsWith('tmp-')).length, 0);
+    });
+    await check('historique : preuve, référence, produits ; filtre « Preuves manquantes »', async () => {
+      const { db } = await import('../src/db.js');
+      db.prepare("INSERT INTO sales (agency_id, user_id, total_fc, pay_method) VALUES (?, 1, 1000, 'mpesa')").run(agencyId); // ancienne vente de test sans photo
+      const all = await admin.ok('GET', '/api/admin/sales');
+      const withP = all.rows.find((r) => r.id === proofSale);
+      assert.equal(withP.has_proof, true); assert.equal(withP.proof_missing, false); assert.equal(withP.payer_phone, '+243997778888'); assert.equal(withP.payment_ref, 'AIR-7788'); assert.match(withP.products, /1 × Spray amidon/);
+      const miss = await admin.ok('GET', '/api/admin/sales?proof=missing');
+      assert.equal(miss.total, 1); assert.ok(miss.rows.every((r) => ['mpesa', 'orange', 'airtel'].includes(r.pay_method) && r.proof_missing));
+      assert.ok(all.rows.some((r) => r.pay_method === 'cash' && !r.proof_missing));
+      db.prepare('DELETE FROM sales WHERE id = ?').run(miss.rows[0].id);
     });
     console.log('Caisse : photo, mode vendeur');
     await check('photo du produit : enregistrée, visible seulement par le personnel connecté', async () => {

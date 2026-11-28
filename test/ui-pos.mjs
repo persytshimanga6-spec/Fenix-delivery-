@@ -165,6 +165,39 @@ try {
     await page.click('#clearCart').catch(() => {}); // vider (confirmation acceptée ci-dessous)
   });
 
+  await check('Mobile Money : photo de la notification + téléphone du client obligatoires ; preuve dans l’historique, jamais sur le reçu', async () => {
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payMethod [data-v=mpesa]');
+    assert.ok(await page.locator('#momoBox:not(.hidden)').count());
+    assert.ok(await page.locator('#payGo').isDisabled());
+    assert.match(await page.textContent('#proofMsg'), /photo de la notification/);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    await page.setInputFiles('#proofFile', { name: 'notif.png', mimeType: 'image/png', buffer: png });
+    await page.waitForSelector('#proofX:not(.hidden)');
+    assert.ok(await page.locator('#payGo').isDisabled(), 'téléphone encore manquant');
+    assert.match(await page.textContent('#proofMsg'), /téléphone du client/);
+    await page.fill('#payPhone', '0812345678'); await page.fill('#payRef', 'MP-555');
+    assert.ok(!(await page.locator('#payGo').isDisabled()));
+    // retour en espèces : plus rien de demandé
+    await page.click('#payMethod [data-v=cash]'); await page.fill('#payReceived', '5000');
+    assert.ok(await page.locator('#momoBox.hidden').count()); assert.ok(!(await page.locator('#payGo').isDisabled()));
+    await page.click('#payMethod [data-v=mpesa]');
+    await shot('pos-9-preuve-mobile-money');
+    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
+    await popup.waitForLoadState();
+    const recu = await popup.content();
+    assert.match(recu, /Preuve jointe/); assert.match(recu, /MP-555/); assert.ok(!/<img/.test(recu)); assert.ok(!recu.includes('0812345678'));
+    await popup.close();
+    await page.goto(`${base}/admin/#ventes`); await page.waitForSelector('#hRows tr');
+    assert.ok(await page.locator('#hRows img.thumb').count(), 'miniature de la preuve');
+    await shot('pos-10-historique-preuves');
+    assert.match(await page.textContent('#hRows'), /MP-555/); assert.match(await page.textContent('#hRows'), /0812345678/);
+    await page.locator('#hRows [data-proof]').first().click(); await page.waitForSelector('#dlg[open] img');
+    await page.click('#dlg [data-close]');
+    await page.check('[name=proof]'); await page.click('#hs button.blue'); await page.waitForTimeout(400);
+    assert.match(await page.textContent('#hRows'), /Aucune vente trouvée/);
+  });
+
   await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {
     await page.goto(`${base}/admin/`); await page.waitForSelector('#sellerBtn:not([disabled])');
     await page.click('#sellerBtn');
@@ -183,7 +216,7 @@ try {
     assert.match(await page.textContent('#hRows'), /#000001/);
     await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
     const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
-    assert.match(t, /Bénéfice brut/); assert.match(t, /1 000 FC/); // 4 000 (après 20 %) − 2 × 1 500
+    assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*2 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa) − 3 × 1 500
     await shot('pos-7-rapports');
   });
   assert.deepEqual(errors, []);

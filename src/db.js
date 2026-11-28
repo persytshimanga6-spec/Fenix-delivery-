@@ -6,7 +6,8 @@ import path from 'node:path';
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'photos'), { recursive: true });
-fs.mkdirSync(path.join(DATA_DIR, 'product-photos'), { recursive: true }); // photos des articles : visibles seulement par le personnel
+fs.mkdirSync(path.join(DATA_DIR, 'product-photos'), { recursive: true });
+fs.mkdirSync(path.join(DATA_DIR, 'payment-proofs'), { recursive: true }); // preuves Mobile Money : internes, jamais publiques // photos des articles : visibles seulement par le personnel
 
 export const dataDir = DATA_DIR;
 export const db = new Database(process.env.DB_FILE || path.join(DATA_DIR, 'kincolis.db'));
@@ -242,4 +243,8 @@ addColumn('sale_items', 'unit_cost_fc', 'INTEGER NOT NULL DEFAULT 0');
 // Remise en % décidée par le vendeur sur chaque ligne ; sales.discount_fc = somme des remises des lignes.
 addColumn('sale_items', 'discount_pct', 'REAL NOT NULL DEFAULT 0');
 addColumn('sale_items', 'discount_fc', 'INTEGER NOT NULL DEFAULT 0');
+// Règle de l'entreprise : chaque paiement Mobile Money est prouvé par la photo de la notification (fichier interne).
+addColumn('sales', 'payment_ref', 'TEXT');
+addColumn('sales', 'payment_proof', 'TEXT');
+addColumn('sales', 'payer_phone', 'TEXT'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');

@@ -7,7 +7,7 @@ import { notifyNewCode, notifyMerchant } from '../notify.js';
 import { hash, normPhone, checkPassword, revokeAllFor } from '../auth.js';
 import { createShipment, mustGet, move, depotScan, amountDue, confirmPayment, renewOtp } from '../shipments.js';
 import { createDriver, decide } from '../drivers.js';
-import { searchSales } from './agency.js';
+import { searchSales, sendProof } from './agency.js';
 import { cleanBarcode, grossProfit, receiptNo, imageType, lookupBarcode } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
@@ -442,6 +442,8 @@ export function salesReport(period = 'today') {
 }
 r.get('/report-sales', (req, res) => res.json(salesReport(req.query.period)));
 r.get('/sales', (req, res) => res.json(searchSales(req.query)));
+// Preuve Mobile Money d'une vente (photo de la notification) : back-office seulement, jamais publique.
+r.get('/sales/:id/proof', (req, res) => sendProof(res, db.prepare('SELECT payment_proof FROM sales WHERE id = ?').get(req.params.id)));
 
 // ----- Mode vendeur : code PIN à 4 chiffres (haché comme les mots de passe) -----
 const PIN = /^\d{4}$/;

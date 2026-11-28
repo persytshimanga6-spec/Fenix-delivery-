@@ -568,23 +568,33 @@ const pages = {
       <form id="hs" class="card grid" style="align-items:end">
         <label class="f">N° de reçu ou date<input name="q" placeholder="#000012 ou 28/11/2026"></label>
         <label class="f">Du<input name="from" type="date"></label><label class="f">Au<input name="to" type="date"></label>
+        <label class="row small"><input type="checkbox" name="proof" value="missing"> Preuves manquantes seulement (photo ou téléphone)</label>
         <button class="blue">Chercher</button></form>
-      <div class="card scroll"><table><thead><tr><th>Reçu</th><th>Date</th><th>Agence</th><th>Vendeur</th><th>Total</th><th>Paiement</th></tr></thead><tbody id="hRows"></tbody></table>
+      <p class="small muted" style="margin:0">Règle de l'entreprise : chaque paiement Mobile Money est prouvé par la photo de la notification. La photo reste interne, elle n'est jamais sur le reçu du client.</p>
+      <div class="card scroll"><table><thead><tr><th>Reçu</th><th>Date</th><th>Vendeur</th><th>Produits</th><th>Total</th><th>Moyen</th><th>Référence · téléphone</th><th>Preuve</th></tr></thead><tbody id="hRows"></tbody></table>
       <div class="spread" style="margin-top:10px"><span id="hInfo" class="small muted"></span><span class="row"><button id="hPrev" type="button">Précédent</button><button id="hNext" type="button">Suivant</button></span></div></div></div>`;
     let page = 1;
     const load = run(async () => {
       const f = Object.fromEntries(new FormData($('#hs')));
       const r = await api('/api/admin/sales?' + new URLSearchParams({ ...f, page }));
       page = r.page;
-      $('#hRows').innerHTML = r.rows.map((s) => `<tr><td><a class="mono" href="/api/agency/sales/${s.id}/recu?agency_id=${s.agency_id}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a></td>
-        <td class="small">${when(s.created_at)}</td><td>${esc(s.agency_name)}</td><td class="small">${esc(s.seller || '—')}</td>
-        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}</td></tr>`).join('')
-        || '<tr><td colspan="6" class="muted">Aucune vente trouvée.</td></tr>';
+      $('#hRows').innerHTML = r.rows.map((s) => `<tr><td><a class="mono" href="/api/agency/sales/${s.id}/recu?agency_id=${s.agency_id}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a><div class="tiny muted">${esc(s.agency_name)}</div></td>
+        <td class="small">${when(s.created_at)}</td><td class="small">${esc(s.seller || '—')}</td><td class="small">${esc(s.products || '')}</td>
+        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}</td>
+        <td class="small mono">${esc(s.payment_ref || '—')}${s.payer_phone ? `<div class="tiny">${esc(s.payer_phone)}</div>` : ['mpesa', 'orange', 'airtel'].includes(s.pay_method) ? '<div class="tiny" style="color:var(--bad)">téléphone manquant</div>' : ''}</td>
+        <td>${s.has_proof ? `<button type="button" class="ghost" data-proof="${s.id}" data-no="${esc(s.receipt_no)}" style="height:auto;padding:0" aria-label="Voir la preuve ${esc(s.receipt_no)}"><img class="thumb" src="/api/admin/sales/${s.id}/proof" alt="" loading="lazy"></button>`
+          : s.proof_missing ? '<span class="badge b-bad">PREUVE MANQUANTE</span>' : '<span class="tiny muted">—</span>'}</td></tr>`).join('')
+        || '<tr><td colspan="8" class="muted">Aucune vente trouvée.</td></tr>';
       $('#hInfo').textContent = `${r.total} vente${r.total > 1 ? 's' : ''} · page ${r.page} / ${r.pages}`;
       $('#hPrev').disabled = r.page <= 1; $('#hNext').disabled = r.page >= r.pages;
     });
     $('#hs').onsubmit = (e) => { e.preventDefault(); page = 1; load(); };
     $('#hPrev').onclick = () => { page--; load(); }; $('#hNext').onclick = () => { page++; load(); };
+    view.onclick = (e) => {
+      const b = e.target.closest('[data-proof]'); if (!b) return;
+      open(`<h2>Preuve de paiement ${esc(b.dataset.no)}</h2><p class="tiny muted" style="margin:0">Document interne : ne pas partager (numéro du client, solde de l'entreprise).</p>
+        <img src="/api/admin/sales/${Number(b.dataset.proof)}/proof" alt="Photo de la notification Mobile Money" style="max-width:100%;border-radius:10px">`);
+    };
     await load();
   },
 

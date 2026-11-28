@@ -85,6 +85,34 @@ const dlg = $('#payDlg');
 const num = (v) => Math.max(0, Math.round(Number(v) || 0));
 let receivedTouched = false;
 const pcts = new Map(); // % de remise par article, gardé tant que la vente n'est pas encaissée
+const MOBILE = ['mpesa', 'orange', 'airtel'];
+let proofBlob = null; // photo de la notification Mobile Money (règle de l'entreprise : obligatoire)
+// Photo réduite avant l'envoi (comme une photo de produit) : JPEG, 1600 px maximum, environ 5 Mo au plus.
+async function compressImage(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const out = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.8));
+    if (out) return out;
+  } catch { /* format non lisible ici (ex. HEIC) : on envoie l'original */ }
+  if (file.size > 5 * 1024 * 1024) throw new Error('Photo trop lourde (5 Mo maximum) : reprenez la photo');
+  return file;
+}
+function showProof() {
+  $('#proofPrev').innerHTML = proofBlob ? `<img src="${URL.createObjectURL(proofBlob)}" alt="Photo de la notification">` : '<span style="font-size:26px" aria-hidden="true">📷</span>';
+  $('#proofT').textContent = proofBlob ? 'Changer la photo' : 'Photo de la notification';
+  $('#proofS').textContent = proofBlob ? 'Preuve jointe ✓' : 'Obligatoire : photographiez le SMS de paiement sur le téléphone de l’entreprise, ou choisissez l’image';
+  $('#proofX').classList.toggle('hidden', !proofBlob);
+}
+$('#proofFile').onchange = run(async () => {
+  const f = $('#proofFile').files[0]; $('#proofFile').value = '';
+  if (!f) return;
+  if (!/^image\//.test(f.type)) throw new Error('Choisissez une image (photo de la notification)');
+  proofBlob = await compressImage(f); showProof(); renderPay();
+});
+$('#proofX').onclick = (e) => { e.preventDefault(); e.stopPropagation(); proofBlob = null; showProof(); renderPay(); };
 // Même calcul que le serveur : remise (FC) = quantité × prix × % ÷ 100, arrondie au franc.
 function lineCalc(id) {
   const p = product(id), qty = cart.get(id) || 0, gross = qty * p.price_fc;
@@ -118,7 +146,18 @@ function renderPay() {
   $('#payChange').classList.toggle('bad', !!st.err && st.received < st.total);
   const pctErr = st.lines.some((l) => l.err);
   $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || (!pctErr && $('#payReceived').value === '' && !receivedTouched));
-  $('#payGo').disabled = !!st.err;
+  const mobile = MOBILE.includes(salePay);
+  const phoneOk = $('#payPhone').value.replace(/\D/g, '').length >= 9;
+  const proofMissing = mobile && (!proofBlob || !phoneOk);
+  $('#proofMsg').textContent = !proofBlob && !phoneOk ? 'Joignez la photo de la notification Mobile Money et tapez le téléphone du client qui a payé pour confirmer.'
+    : !proofBlob ? 'Joignez la photo de la notification Mobile Money pour confirmer.' : 'Tapez le téléphone du client qui a payé (lu sur la notification) pour confirmer.';
+  $('#momoBox').classList.toggle('hidden', !mobile);
+  if (mobile) {
+    const n = cfg.momo?.[salePay];
+    $('#momoNum').innerHTML = `Numéro ${esc(PAY[salePay])} de l’entreprise : <b>${n ? esc(n) : 'non réglé (Tarifs et réglages)'}</b>`;
+  }
+  $('#proofMsg').classList.toggle('hidden', !proofMissing);
+  $('#payGo').disabled = !!st.err || proofMissing;
   $('#payHint').textContent = salePay === 'cash' ? 'Comptez l’argent donné par le client.'
     : salePay === 'carte' ? 'Paiement sur le terminal de carte : saisissez le montant payé.'
       : 'Vérifiez le paiement sur le téléphone de l’entreprise : saisissez le montant reçu.';
@@ -134,7 +173,7 @@ function setPay(v) {
 let payOpenForCart = false;
 function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
-  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; payOpenForCart = true; }
+  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
     return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
       <div class="tiny" data-disc></div></span>
@@ -157,18 +196,26 @@ $('#payLines').addEventListener('input', (e) => {
   renderPay();
 });
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
+$('#payPhone').oninput = () => renderPay();
 dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
 $('#payForm').onsubmit = run(async (e) => {
   e.preventDefault();
   const st = payState(); if (st.err) { receivedTouched = true; return renderPay(); }
+  const mobile = MOBILE.includes(salePay);
+  if (mobile && (!proofBlob || $('#payPhone').value.replace(/\D/g, '').length < 9)) return renderPay(); // règle de l'entreprise : preuve + téléphone
   $('#payGo').disabled = true;
   try {
-    const s = await A('/sales', { method: 'POST', body: { pay_method: salePay, amount_received_fc: st.received,
-      items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) } });
+    const body = { pay_method: salePay, amount_received_fc: st.received, payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
+      items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) };
+    let s;
+    if (mobile) {
+      const fd = new FormData(); fd.append('data', JSON.stringify(body)); fd.append('proof', proofBlob, 'notification.jpg');
+      s = await A('/sales', { method: 'POST', form: fd });
+    } else s = await A('/sales', { method: 'POST', body });
     dlg.close();
     window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
     toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
-    cart.clear(); pcts.clear(); payOpenForCart = false; await load(); renderCatalog(); renderCart();
+    cart.clear(); pcts.clear(); proofBlob = null; payOpenForCart = false; await load(); renderCatalog(); renderCart();
   } finally { $('#payGo').disabled = false; }
 });
 

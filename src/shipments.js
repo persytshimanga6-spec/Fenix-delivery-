@@ -6,6 +6,7 @@ import {
   SIZES, MOBILE, PAY_METHODS, STATUS_LABELS, publicUrl
 } from './logic.js';
 import { normPhone } from './auth.js';
+import { place as postalPlace } from './postal.js';
 import { notifyShipment, isEmail } from './notify.js';
 
 const email = (v) => (isEmail(v) ? String(v).trim().toLowerCase().slice(0, 120) : null);
@@ -123,6 +124,15 @@ export async function createShipment(input, actor, ctx = {}) {
   if (!d.pickup_agency_id && !d.to_landmark) fail(400, 'Le repère du destinataire est obligatoire');
   if (!d.pickup_agency_id && (d.to_lat == null || d.to_lng == null)) fail(400, 'Placez le point de livraison sur la carte');
   if (!SIZES.includes(d.size)) fail(400, 'Taille de colis invalide');
+  // Adresse postale (facultative) : le quartier choisi donne province, ville, commune et code postal — lus en base, jamais tapés.
+  Object.assign(d, { to_postal_code: null, to_quartier: null, to_postal_commune: null, to_ville: null, to_province: null });
+  if (!d.pickup_agency_id && input.to_quartier_id) {
+    const pl = postalPlace(input.to_quartier_id) || fail(400, 'Quartier inconnu : choisissez-le dans la liste');
+    if (pl.province_code !== '10') fail(400, `Livraison hors Kinshasa (${pl.province}) : pas encore ouverte. Kinshasa est la zone pilote.`);
+    const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (norm(pl.commune) !== norm(d.to_commune)) fail(400, `Le quartier ${pl.quartier} est dans la commune ${pl.commune}, pas ${d.to_commune} : vérifiez la commune d’arrivée`);
+    Object.assign(d, { to_postal_code: pl.code_postal, to_quartier: pl.quartier, to_postal_commune: pl.commune, to_ville: pl.ville, to_province: pl.province });
+  }
   if (d.pickup_agency_id && !db.prepare('SELECT 1 FROM agencies WHERE id = ? AND active = 1').get(d.pickup_agency_id)) fail(400, 'Agence de retrait inconnue');
 
   const q = quote(d);
@@ -136,11 +146,13 @@ export async function createShipment(input, actor, ctx = {}) {
     const r = db.prepare(`INSERT INTO shipments (tracking, merchant_id, agency_id, pickup_agency_id, sender_name, sender_phone,
       from_commune, from_landmark, from_lat, from_lng, recipient_name, recipient_phone, recipient_email, sender_email, to_commune, to_landmark, to_lat, to_lng,
       sender_nom, sender_postnom, sender_prenom, recipient_nom, recipient_postnom, recipient_prenom,
+      to_postal_code, to_quartier, to_postal_commune, to_ville, to_province,
       size, weight_kg, description, declared_value_fc, insured, express, zone, price_fc, pay_method, shipping_paid, cod_amount_fc,
       status, otp_hash, otp_salt, otp_created_at, payment_status, payment_ref, paid_at)
       VALUES (@tracking, @merchant_id, @agency_id, @pickup_agency_id, @sender_name, @sender_phone, @from_commune, @from_landmark,
       @from_lat, @from_lng, @recipient_name, @recipient_phone, @recipient_email, @sender_email, @to_commune, @to_landmark, @to_lat, @to_lng,
-      @sender_nom, @sender_postnom, @sender_prenom, @recipient_nom, @recipient_postnom, @recipient_prenom, @size, @weight_kg,
+      @sender_nom, @sender_postnom, @sender_prenom, @recipient_nom, @recipient_postnom, @recipient_prenom,
+      @to_postal_code, @to_quartier, @to_postal_commune, @to_ville, @to_province, @size, @weight_kg,
       @description, @declared_value_fc, @insured, @express, @zone, @price_fc, @pay_method, @shipping_paid, @cod_amount_fc,
       'cree', @otp_hash, @otp_salt, @otp_created_at, @payment_status, @payment_ref, @paid_at)`).run({
       ...d, agency_id: d.agency_id ?? null, merchant_id: d.merchant_id ?? null, tracking, zone: q.zone,
@@ -330,7 +342,8 @@ export function publicTrack(s, { full = false } = {}) {
   return {
     tracking: s.tracking, status: s.status, label: STATUS_LABELS[s.status], from_commune: s.from_commune, to_commune: s.to_commune,
     to_lat: full && s.status === 'en_livraison' ? s.to_lat : null, to_lng: full && s.status === 'en_livraison' ? s.to_lng : null,
-    verified: full, sender: full ? s.sender_name : undefined, express: !!s.express, due_fc: amountDue(s).total, events, driver, pickup_agency: pickup,
+    verified: full, sender: full ? s.sender_name : undefined,
+    to_postal_code: full ? s.to_postal_code || null : undefined, to_quartier: full ? s.to_quartier || null : undefined, express: !!s.express, due_fc: amountDue(s).total, events, driver, pickup_agency: pickup,
     payment: s.payment_status === 'en_attente' ? 'en_attente' : 'ok', price_fc: s.payment_status === 'en_attente' ? prepayTotal(s) : undefined
   };
 }

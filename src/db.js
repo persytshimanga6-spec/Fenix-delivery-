@@ -220,6 +220,8 @@ db.exec(`DELETE FROM settings WHERE key IN ('pricing_mode','km_fc','surge_on','b
 addColumn('shipments', 'sender_email', 'TEXT');
 // Nom, post-nom et prénom séparés (réservation en ligne). sender_name / recipient_name gardent le nom complet.
 for (const who of ['sender', 'recipient']) for (const part of ['nom', 'postnom', 'prenom']) addColumn('shipments', `${who}_${part}`, 'TEXT');
+// Adresse postale du destinataire (codes postaux de la RDC, ocpt.cd). Les anciens colis n'en ont pas : rien ne change pour eux.
+for (const c of ['to_postal_code', 'to_quartier', 'to_postal_commune', 'to_ville', 'to_province']) addColumn('shipments', c, 'TEXT');
 
 export const setting = (key, fallback = null) => {
   const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);

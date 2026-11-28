@@ -36,6 +36,7 @@ async function show(n) {
       <div class="small muted">N° ${esc(t.tracking)} · ${t.sender ? `de ${esc(t.sender)} ` : ''}(${esc(t.from_commune)}) vers ${esc(t.to_commune)}</div>
       ${t.verified ? '' : '<p class="small" style="margin:0;color:#F4B683">Pour voir la carte et le livreur, entrez les 4 derniers chiffres du téléphone du destinataire ou de l’expéditeur.</p>'}
       <h1>${esc(t.label)}</h1>
+      ${t.to_postal_code ? `<p style="margin:0" class="small">Adresse : quartier <strong>${esc(t.to_quartier)}</strong>, ${esc(t.to_commune)} · code postal <strong style="font-family:var(--mono)">${esc(t.to_postal_code)}</strong></p>` : ''}
       ${t.pickup_agency ? `<p style="margin:0">À retirer : <strong>${esc(t.pickup_agency.name)}</strong> · ${esc(t.pickup_agency.address || t.pickup_agency.commune || '')}</p>` : ''}
       ${t.payment === 'en_attente' ? `<p style="margin:0;color:#F4B683">Paiement de l'envoi en attente de confirmation${t.price_fc ? ` (${fc(t.price_fc)})` : ''} : le colis partira dès qu'il est confirmé. <a href="/payer.html?n=${encodeURIComponent(t.tracking)}">Payer ou envoyer la référence</a></p>` : ''}
       ${t.due_fc ? `<p style="margin:0">Marchandise à payer à la réception : <strong>${fc(t.due_fc)}</strong></p>` : ''}

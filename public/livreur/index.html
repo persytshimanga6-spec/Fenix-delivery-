@@ -250,7 +250,7 @@ function card(s) {
         : `<div><div class="tiny muted">Ramasser chez</div><strong>${esc(s.sender_name)}</strong> · ${esc(s.from_commune)}<div class="repere small">${esc(s.from_landmark || '')}</div></div>`
       : toAgency
         ? `<div><div class="tiny muted">Déposer à l'agence</div><strong>${esc(s.pickup_agency_name)}</strong></div>`
-        : `<div><div class="tiny muted">Livrer à</div><strong>${esc(s.recipient_name)}</strong> · ${esc(s.to_commune)}<div class="repere small">Repère : ${esc(s.to_landmark || '')}</div></div>`}
+        : `<div><div class="tiny muted">Livrer à</div><strong>${esc(s.recipient_name)}</strong> · ${esc(s.to_commune)}${s.to_quartier ? ` · ${esc(s.to_quartier)}` : ''}${s.to_postal_code ? ` <span class="tiny muted" style="font-family:var(--mono)">CP ${esc(s.to_postal_code)}</span>` : ''}<div class="repere small">Repère : ${esc(s.to_landmark || '')}</div></div>`}
     ${s.shelf ? `<div class="tiny muted">Étagère : ${esc(s.shelf)}</div>` : ''}
     ${s.payment_status === 'en_attente' ? '<div class="due" style="color:#F4B683">Non payé : ne pas prendre ce colis</div>' : ''}
     ${!pickup && !toAgency && s.due.total ? `<div class="due">Ancien colis, à encaisser : ${fc(s.due.total)}</div>` : ''}
@@ -481,7 +481,7 @@ function openGuide(s) {
   navShip = s; navRoute = null; alts = []; haveRoad = false; tracker.reset(); routeBusy = false; guide.setRoute(null); follow = true; prevFix = null;
   gps = pos.lat ? { lat: pos.lat, lng: pos.lng, speed: 0, heading: null } : null;
   $('#navView').classList.remove('hidden'); $('#navRecenter').classList.add('hidden');
-  $('#navWho').textContent = `${s.recipient_name} · ${s.to_commune}${s.to_landmark ? ` · ${s.to_landmark}` : ''}`;
+  $('#navWho').textContent = `${s.recipient_name} · ${s.to_commune}${s.to_quartier ? ` · ${s.to_quartier}` : ''}${s.to_postal_code ? ` (CP ${s.to_postal_code})` : ''}${s.to_landmark ? ` · ${s.to_landmark}` : ''}`;
   $('#navCall').href = `tel:${s.recipient_phone}`;
   $('#navGmaps').href = nav(s.to_lat, s.to_lng);
   $('#navText').textContent = 'Calcul de l’itinéraire…'; $('#navDist').textContent = ''; $('#navRoad').textContent = ''; $('#navEta').firstChild.textContent = '—'; warn('');

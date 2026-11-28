@@ -8,6 +8,7 @@ import { limits } from './limits.js';
 import QRCode from 'qrcode';
 import { db, setting, dataDir } from './db.js';
 import { startNotificationCleanup } from './cleanup.js';
+import * as postal from './postal.js';
 import { ensureBase, seedDemo } from './seed.js';
 import { authenticate, need, login, publicUser, hash, normPhone, cookieOptions, signToken, revoke, revokeAllFor, checkPassword, verifyPassword } from './auth.js';
 import { quote, fail, STATUS_LABELS, HttpError } from './logic.js';
@@ -102,6 +103,17 @@ const api = express.Router();
 app.use('/api', api);
 
 // ---------- Public ----------
+// ----- Codes postaux de la RDC (public : formulaire de réservation et recherche inverse) -----
+try { postal.loadPostalSeed(); } catch (e) { console.error('Codes postaux :', e.message); }
+const postalRoute = (fn) => (req, res) => {
+  try { res.json(fn(req)); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Erreur du serveur' }); }
+};
+api.get('/postal/provinces', limits.publicRead, postalRoute(() => postal.provinces()));
+api.get('/postal/villes', limits.publicRead, postalRoute((req) => postal.villes(req.query.province)));
+api.get('/postal/communes', limits.publicRead, postalRoute((req) => postal.communes(req.query.ville)));
+api.get('/postal/quartiers', limits.publicRead, postalRoute((req) => postal.quartiers(req.query.ville, req.query.commune)));
+api.get('/postal/code/:code', limits.publicRead, postalRoute((req) => postal.byCode(req.params.code)));
+
 api.get('/config', (_req, res) => res.json({
   company: setting('company_name', 'Fenix Delivery'),
   communes: db.prepare('SELECT name, secteur FROM communes ORDER BY name').all(),
@@ -270,7 +282,8 @@ app.get('/etiquette/:tracking', need(), async (req, res) => {
 <div class="row"><img src="${qr}" alt="QR ${esc(s.tracking)}"><div><div class="trk">${esc(s.tracking)}</div>
 <div class="big">${esc(String(s.to_commune).toUpperCase())}</div><div>Taille : ${esc(s.size)}</div></div></div>
 <div class="box"><small>DE</small><div>${esc(s.sender_name)} · ${esc(s.sender_phone)}</div><div>${esc(s.from_commune)} · ${esc(s.from_landmark)}</div></div>
-<div class="box"><small>À</small><div><b>${esc(s.recipient_name)}</b> · ${esc(s.recipient_phone)}</div><div>${esc(s.to_commune)} · ${esc(s.to_landmark || 'Retrait en agence')}</div></div>
+<div class="box"><small>À</small><div><b>${esc(s.recipient_name)}</b> · ${esc(s.recipient_phone)}</div><div>${esc(s.to_commune)} · ${esc(s.to_landmark || 'Retrait en agence')}</div>
+${s.to_postal_code ? `<div>Quartier ${esc(s.to_quartier)} · <b>Code postal ${esc(s.to_postal_code)}</b></div>` : ''}</div>
 <div class="due">${due.total ? 'À ENCAISSER : ' + due.total.toLocaleString('fr-FR') + ' FC' : 'DÉJÀ PAYÉ'}</div>
 </div><script nonce="${res.locals.nonce}">window.print()</script></body></html>`);
 });

@@ -71,6 +71,20 @@
         </div>
         <div class="pills" id="destMode"></div>
         <div id="destHome" class="stack">
+          <!-- Adresse postale : codes de toute la RDC (ocpt.cd). Le code postal se remplit tout seul. -->
+          <div id="postalBox" class="stack hidden" style="gap:10px">
+            <div class="grid">
+              <label class="f">Province<select id="pProv"></select></label>
+              <label class="f">Ville / Territoire<select id="pVille"></select></label>
+              <label class="f">Commune / Secteur / Chefferie<select id="pCom"></select></label>
+              <label class="f">Quartier<select id="pQuart" name="to_quartier_id"></select></label>
+              <label class="f">Code postal<input id="pCode" readonly tabindex="-1" placeholder="Choisissez le quartier" style="font-family:var(--mono);color:var(--orange-light)"></label>
+            </div>
+            <div class="row" style="flex-wrap:nowrap"><input id="pFind" inputmode="numeric" maxlength="10" placeholder="Vous connaissez le code postal ? Tapez-le (ex. 1016020)" style="flex:1;min-width:0">
+              <button type="button" id="pFindBtn" class="ghost">Chercher</button></div>
+            <div id="pFound" class="stack" style="gap:6px"></div>
+            <p id="pOut" class="small hidden" style="margin:0;color:var(--warn)"></p>
+          </div>
           <label class="f">Repère de livraison<input name="to_landmark" placeholder="Ex. portail bleu après l'église"></label>
           <div id="map" class="map" style="height:260px"></div>
           <p class="tiny muted" style="margin:0">Touchez la carte à l'endroit de la livraison.</p>
@@ -173,6 +187,10 @@ $('#who').onsubmit = run(async (e) => {
   if (String(f.get('sender_email') || '').trim() && !mail.test(String(f.get('sender_email')).trim())) throw new Error('E-mail de l’expéditeur invalide');
   if (B.hand === 'livreur' && !String(f.get('from_landmark') || '').trim()) throw new Error('Indiquez où le livreur ramasse le colis');
   if (B.dest === 'domicile' && (!String(f.get('to_landmark') || '').trim() || B.to_lat == null)) throw new Error('Indiquez le repère et touchez la carte à l’endroit de la livraison');
+  if (B.dest === 'domicile' && P.ready) {
+    if (P.prov !== '10') throw new Error('Livraison hors Kinshasa : pas encore ouverte. Kinshasa est la zone pilote.');
+    if (!$('#pQuart').value) throw new Error('Choisissez le quartier du destinataire (le code postal se remplit tout seul)');
+  }
   B.quote = await api('/api/quote', { method: 'POST', body: body() }); // prix avec le point exact
   $('#pLines').innerHTML = quoteLines(B.quote); $('#pPrice').textContent = fc(B.quote.price_fc);
   const opts = [['mpesa', 'M-Pesa'], ['airtel', 'Airtel Money'], ['orange', 'Orange Money'], ...(B.hand === 'agence' ? [['cash', 'Au comptoir (espèces)']] : [])];
@@ -191,7 +209,8 @@ $('#payForm').onsubmit = run(async (e) => {
   e.preventDefault();
   const who = Object.fromEntries(new FormData($('#who')));
   if (B.hand === 'agence') who.from_landmark = '';
-  if (B.dest === 'agence') delete who.to_landmark; else delete who.pickup_agency_id;
+  if (B.dest === 'agence') { delete who.to_landmark; delete who.to_quartier_id; } else delete who.pickup_agency_id;
+  if (!who.to_quartier_id) delete who.to_quartier_id;
   const r = await api('/api/book', { method: 'POST', body: { ...who, ...body(), pay_method: B.pay, payment_ref: B.pay === 'cash' ? '' : $('#payRef').value.trim() } });
   $('#cTrk').textContent = r.tracking;
   $('#cTrack').href = '/suivi?n=' + encodeURIComponent(r.tracking);
@@ -200,6 +219,82 @@ $('#payForm').onsubmit = run(async (e) => {
     : `Paiement ${esc(PAY[r.pay_method])} (réf. ${esc(r.payment_ref)}) : <strong>en cours de vérification</strong>. Le livreur viendra dès qu'il est confirmé. Vous recevrez un SMS.`;
   step(4);
 });
+// ---------------- Adresse postale : Province → Ville / Territoire → Commune → Quartier → code postal ----------------
+const P = { ready: false, prov: '10', quartiers: [] };
+const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const opts = (list, ph) => `<option value="">${esc(ph)}</option>` + list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+async function pVilles(keep) {
+  P.prov = $('#pProv').value;
+  const vs = P.prov ? await api(`/api/postal/villes?province=${encodeURIComponent(P.prov)}`) : [];
+  $('#pVille').innerHTML = opts(vs.map((v) => [v.id, v.kind === 'territoire' ? `${v.nom} (territoire)` : v.nom]), 'Choisir la ville ou le territoire');
+  if (vs.length === 1) $('#pVille').value = vs[0].id; // Kinshasa : une seule ville
+  if (keep?.ville) $('#pVille').value = keep.ville;
+  $('#pOut').textContent = P.prov && P.prov !== '10' ? 'Livraison hors Kinshasa : pas encore ouverte (Kinshasa est la zone pilote). Le code postal est donné pour information.' : '';
+  $('#pOut').classList.toggle('hidden', !P.prov || P.prov === '10');
+  await pCommunes(keep);
+}
+async function pCommunes(keep) {
+  const v = $('#pVille').value;
+  const cs = v ? await api(`/api/postal/communes?ville=${v}`) : [];
+  $('#pCom').innerHTML = opts(cs.map((c) => [c, c]), 'Choisir la commune');
+  // Kinshasa : la commune d'arrivée choisie au devis est proposée d'office.
+  const want = keep?.commune || (P.prov === '10' ? cs.find((c) => norm(c) === norm($('#qTo').value)) : '');
+  if (want) $('#pCom').value = want;
+  await pQuartiers(keep);
+}
+async function pQuartiers(keep) {
+  const v = $('#pVille').value, c = $('#pCom').value;
+  P.quartiers = v && c ? await api(`/api/postal/quartiers?ville=${v}&commune=${encodeURIComponent(c)}`) : [];
+  // Même nom 2 fois (2 codes) : le code est affiché à côté du nom pour choisir.
+  $('#pQuart').innerHTML = opts(P.quartiers.map((q) => [q.id, q.label]), 'Choisir le quartier');
+  if (keep?.quartier) $('#pQuart').value = keep.quartier;
+  pCode();
+}
+function pCode() {
+  const q = P.quartiers.find((x) => String(x.id) === $('#pQuart').value);
+  $('#pCode').value = q ? q.code_postal : '';
+}
+$('#pProv').onchange = run(() => pVilles());
+$('#pVille').onchange = run(() => pCommunes());
+// Kinshasa : changer de commune ici change aussi la commune d'arrivée du devis.
+function syncQTo() {
+  if (P.prov !== '10') return;
+  const m = cfg.communes.find((c) => norm(c.name) === norm($('#pCom').value));
+  if (m && $('#qTo').value !== m.name) { $('#qTo').value = m.name; update(); }
+}
+$('#pCom').onchange = run(async () => { syncQTo(); await pQuartiers(); });
+$('#pQuart').onchange = pCode;
+// Recherche inverse : un code peut correspondre à 2 lieux (le site ocpt.cd en partage quelques-uns) → on les montre tous.
+$('#pFindBtn').onclick = run(async () => {
+  const code = $('#pFind').value.replace(/\D/g, '');
+  if (code.length < 3) throw new Error('Tapez le code postal (7 chiffres, ex. 1016020)');
+  const r = await api(`/api/postal/code/${code}`);
+  $('#pFound').innerHTML = r.length ? `<span class="small muted">${r.length > 1 ? `${r.length} lieux ont ce code : choisissez le bon.` : 'Lieu trouvé :'}</span>`
+    + r.map((x, i) => `<button type="button" class="ghost" data-pick="${i}" style="height:auto;padding:10px 12px;text-align:left;justify-content:flex-start">
+      <span><strong>${esc(x.quartier)}</strong> · ${esc(x.commune)} · ${esc(x.ville)} · ${esc(x.province)} <span style="font-family:var(--mono);color:var(--orange-light)">${esc(x.code_postal)}</span></span></button>`).join('')
+    : '<span class="small" style="color:var(--bad)">Aucun lieu avec ce code postal.</span>';
+  $('#pFound').onclick = run(async (e) => {
+    const b = e.target.closest('[data-pick]'); if (!b) return;
+    const x = r[Number(b.dataset.pick)];
+    $('#pProv').value = x.province_code;
+    await pVilles({ ville: x.ville_id, commune: x.commune, quartier: x.id });
+    syncQTo();
+    $('#pFound').innerHTML = '';
+  });
+});
+$('#pFind').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#pFindBtn').click(); } };
+(async () => {
+  try {
+    const ps = await api('/api/postal/provinces');
+    $('#pProv').innerHTML = opts(ps.map((p) => [p.code, p.nom]), 'Choisir la province');
+    $('#pProv').value = '10'; // Kinshasa par défaut (zone pilote)
+    P.ready = true; $('#postalBox').classList.remove('hidden');
+    await pVilles();
+  } catch { /* codes postaux pas encore chargés : le formulaire marche comme avant */ }
+})();
+// Retour au devis puis changement de commune : la liste des quartiers suit la nouvelle commune.
+$('#go2').addEventListener('click', () => { if (P.ready && P.prov === '10' && norm($('#pCom').value) !== norm($('#qTo').value)) pCommunes().catch(() => {}); });
+
 $('#again').onclick = () => { $('#who').reset(); $('#payForm').reset(); step(1); };
 
 $('#agencies').innerHTML = cfg.agencies.map((a) => `<li><strong>${esc(a.name)}</strong> <span class="muted small">· ${esc(a.kind === 'relais' ? 'point relais' : a.kind)} · ${esc(a.commune || '')} ${esc(a.address || '')}</span></li>`).join('')

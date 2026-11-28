@@ -122,3 +122,4 @@ input[type=checkbox],input[type=radio]{accent-color:var(--orange)}
 .bars .bar .tip{display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);background:var(--night3);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;white-space:nowrap;z-index:2}
 .bars .bar:hover .tip,.bars .bar:focus .tip{display:block}
 .bars-x{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--muted)}
+input.bad{border-color:var(--bad);color:var(--bad)}

@@ -22,6 +22,25 @@ export function checkout({ subtotal, discount = 0, method, received }) {
   return { subtotal, discount, total, received: got, change: got - total };
 }
 
+/**
+ * Remise en % décidée par le vendeur, ligne par ligne : remise (FC) = quantité × prix × % ÷ 100, arrondie au franc.
+ * 0 % = pas de remise, 100 % = ligne gratuite ; au-dessus de 100 % (ou négatif) : refusé.
+ */
+export function discountPct(v, name = 'cet article') {
+  if (v === undefined || v === null || v === '') return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n)) fail(400, `Remise invalide pour ${name}`);
+  if (n < 0) fail(400, `Remise invalide pour ${name} : le % ne peut pas être négatif`);
+  if (n > 100) fail(400, `Remise de ${n} % impossible pour ${name} : maximum 100 %`);
+  return Math.round(n * 100) / 100;
+}
+export function priceLine({ qty, price, pct = 0, name }) {
+  const p = discountPct(pct, name ? `« ${name} »` : undefined);
+  const gross = Math.round(Number(qty)) * Math.round(Number(price));
+  const discount = Math.round((gross * p) / 100);
+  return { gross, pct: p, discount, net: gross - discount };
+}
+
 /** Numéro de reçu affiché : #000001, +1 à chaque vente. */
 export const receiptNo = (id) => `#${String(id).padStart(6, '0')}`;
 

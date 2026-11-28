@@ -80,25 +80,44 @@ document.addEventListener('click', (e) => {
   renderCart();
 });
 
-// Écran d'encaissement : remise, total, moyen de paiement, montant reçu, monnaie à rendre.
+// Écran d'encaissement : remise en % par ligne (décidée par le vendeur), total, moyen de paiement, montant reçu, monnaie.
 const dlg = $('#payDlg');
 const num = (v) => Math.max(0, Math.round(Number(v) || 0));
 let receivedTouched = false;
+const pcts = new Map(); // % de remise par article, gardé tant que la vente n'est pas encaissée
+// Même calcul que le serveur : remise (FC) = quantité × prix × % ÷ 100, arrondie au franc.
+function lineCalc(id) {
+  const p = product(id), qty = cart.get(id) || 0, gross = qty * p.price_fc;
+  const raw = pcts.get(id) ?? '', pct = raw === '' ? 0 : Number(raw);
+  const err = !Number.isFinite(pct) || pct < 0 ? `Remise invalide pour « ${p.name} »`
+    : pct > 100 ? `Remise de ${pct} % impossible pour « ${p.name} » : maximum 100 %` : '';
+  const discount = err ? 0 : Math.round((gross * pct) / 100);
+  return { p, qty, gross, pct, discount, net: gross - discount, err };
+}
 function payState() {
-  const sub = cartTotal(), discount = num($('#payDiscount').value), total = sub - discount;
+  const lines = [...cart.keys()].map(lineCalc);
+  const sub = lines.reduce((t, l) => t + l.gross, 0), discount = lines.reduce((t, l) => t + l.discount, 0), total = sub - discount;
   const received = $('#payReceived').value === '' ? NaN : num($('#payReceived').value);
-  let err = '';
-  if (discount > sub) err = 'La remise dépasse le montant du panier';
+  let err = lines.find((l) => l.err)?.err || '';
+  if (err) { /* remise refusée */ }
   else if (!Number.isFinite(received)) err = 'Saisissez le montant reçu';
   else if (received < total) err = `Montant reçu insuffisant : il manque ${fc(total - received)}`;
-  return { sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err };
+  return { lines, sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err };
 }
 function renderPay() {
   const st = payState();
   $('#paySub').textContent = fc(st.sub); $('#payTotal').textContent = fc(Math.max(0, st.total));
+  $('#payDiscTotal').textContent = st.discount ? `− ${fc(st.discount)}` : fc(0);
+  for (const l of st.lines) {
+    const row = $(`[data-line="${l.p.id}"]`); if (!row) continue;
+    $('[data-disc]', row).textContent = l.discount ? `Remise ${l.pct} % : − ${fc(l.discount)}` : 'Pas de remise';
+    $('[data-net]', row).textContent = fc(l.net);
+    $('[data-pct]', row).classList.toggle('bad', !!l.err);
+  }
   $('#payChange').textContent = fc(Math.max(0, st.change));
   $('#payChange').classList.toggle('bad', !!st.err && st.received < st.total);
-  $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || $('#payReceived').value === '' && !receivedTouched);
+  const pctErr = st.lines.some((l) => l.err);
+  $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || (!pctErr && $('#payReceived').value === '' && !receivedTouched));
   $('#payGo').disabled = !!st.err;
   $('#payHint').textContent = salePay === 'cash' ? 'Comptez l’argent donné par le client.'
     : salePay === 'carte' ? 'Paiement sur le terminal de carte : saisissez le montant payé.'
@@ -115,9 +134,12 @@ function setPay(v) {
 let payOpenForCart = false;
 function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
+  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
-    return `<div class="cartline">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)}</div></span><strong>${fc(n * p.price_fc)}</strong></div>`; }).join('');
-  if (!payOpenForCart) { $('#payDiscount').value = 0; salePay = 'cash'; payOpenForCart = true; }
+    return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
+      <div class="tiny" data-disc></div></span>
+      <label class="f tiny" style="width:84px;gap:2px">Remise %<input data-pct="${id}" type="number" min="0" max="100" step="1" inputmode="decimal" value="${esc(pcts.get(id) ?? '')}" placeholder="0" style="height:38px"></label>
+      <strong data-net style="min-width:84px;text-align:right"></strong></div>`; }).join('');
   $('#payReceived').value = ''; receivedTouched = false;
   pills($('#payMethod'), POS_PAY, salePay, setPay);
   if (salePay !== 'cash') $('#payReceived').value = Math.max(0, payState().total);
@@ -128,7 +150,12 @@ function openPay() {
 $('#checkout').onclick = openPay;
 // « Scanner un autre article » : retour à la vente, panier gardé ; le prochain scan rouvre le paiement.
 $('#payMore').onclick = () => { dlg.close(); $('#codeIn').focus(); };
-$('#payDiscount').oninput = () => { if (salePay !== 'cash' && !receivedTouched) $('#payReceived').value = Math.max(0, payState().total); renderPay(); };
+$('#payLines').addEventListener('input', (e) => {
+  const i = e.target.closest('[data-pct]'); if (!i) return;
+  pcts.set(Number(i.dataset.pct), i.value.trim());
+  if (salePay !== 'cash' && !receivedTouched) $('#payReceived').value = Math.max(0, payState().total);
+  renderPay();
+});
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
 dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
 $('#payForm').onsubmit = run(async (e) => {
@@ -136,12 +163,12 @@ $('#payForm').onsubmit = run(async (e) => {
   const st = payState(); if (st.err) { receivedTouched = true; return renderPay(); }
   $('#payGo').disabled = true;
   try {
-    const s = await A('/sales', { method: 'POST', body: { pay_method: salePay, discount_fc: st.discount, amount_received_fc: st.received,
-      items: [...cart].map(([product_id, qty]) => ({ product_id, qty })) } });
+    const s = await A('/sales', { method: 'POST', body: { pay_method: salePay, amount_received_fc: st.received,
+      items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) } });
     dlg.close();
     window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
     toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
-    cart.clear(); payOpenForCart = false; await load(); renderCatalog(); renderCart();
+    cart.clear(); pcts.clear(); payOpenForCart = false; await load(); renderCatalog(); renderCart();
   } finally { $('#payGo').disabled = false; }
 });
 

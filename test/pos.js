@@ -10,7 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-pos-'));
 Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
 const { startOffMock } = await import('./off-mock.js');
 const off = await startOffMock();
-const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg, offProduct } = await import('../src/pos.js');
+const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg, offProduct, priceLine } = await import('../src/pos.js');
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ✓ ${name}`); };
@@ -30,6 +30,20 @@ try {
     assert.deepEqual(checkout({ subtotal: 8000, method: 'mpesa' }), { subtotal: 8000, discount: 0, total: 8000, received: 8000, change: 0 });
     assert.equal(checkout({ subtotal: 8000, method: 'airtel', received: 8500 }).change, 500);
     assert.equal(checkout({ subtotal: 8000, method: 'carte', received: '' }).total, 8000);
+  });
+  await check('remise en % par ligne, décidée par le vendeur : 20 %, 10 % + 50 %, 0 %, 100 %, > 100 % refusé', () => {
+    assert.deepEqual(priceLine({ qty: 2, price: 2500, pct: 20 }), { gross: 5000, pct: 20, discount: 1000, net: 4000 });
+    const a = priceLine({ qty: 1, price: 6000, pct: 10 }), b = priceLine({ qty: 3, price: 1000, pct: 50 });
+    assert.equal(a.discount + b.discount, 600 + 1500);
+    assert.equal(checkout({ subtotal: a.gross + b.gross, discount: a.discount + b.discount, method: 'cash', received: 9000 }).total, 6900);
+    assert.deepEqual(priceLine({ qty: 4, price: 500, pct: 0 }), { gross: 2000, pct: 0, discount: 0, net: 2000 });
+    assert.equal(priceLine({ qty: 4, price: 500 }).net, 2000); assert.equal(priceLine({ qty: 4, price: 500, pct: '' }).net, 2000);
+    const free = priceLine({ qty: 2, price: 2500, pct: 100 }), other = priceLine({ qty: 1, price: 6000, pct: 0 });
+    assert.equal(free.net, 0); assert.equal(free.net + other.net, 6000);
+    assert.equal(priceLine({ qty: 3, price: 333, pct: 33.33 }).discount, 333); // arrondi au franc
+    throws(() => priceLine({ qty: 1, price: 1000, pct: 120, name: 'Spray' }), 400, /120 % impossible pour « Spray » : maximum 100 %/);
+    throws(() => priceLine({ qty: 1, price: 1000, pct: -5 }), 400, /négatif/);
+    throws(() => priceLine({ qty: 1, price: 1000, pct: 'abc' }), 400, /Remise invalide/);
   });
   await check('n° de reçu #000001, recherche par n° ou par date', () => {
     assert.equal(receiptNo(1), '#000001'); assert.equal(receiptNo(1234567), '#1234567');
@@ -119,8 +133,9 @@ try {
     });
     let saleId;
     await check('vente : remise, montant reçu, monnaie ; stock baissé ; caisse = total', async () => {
-      const s = await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', discount_fc: 1000, amount_received_fc: 20000,
-        items: [{ product_id: crackers.id, qty: 2 }, { product_id: starch.id, qty: 1 }] });
+      // 2 × 2 500 FC avec 20 % → remise 1 000 FC, ligne à 4 000 FC ; spray sans remise
+      const s = await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 20000,
+        items: [{ product_id: crackers.id, qty: 2, discount_pct: 20 }, { product_id: starch.id, qty: 1, discount_pct: 0 }] });
       saleId = s.id;
       assert.equal(s.subtotal_fc, 11000); assert.equal(s.total_fc, 10000); assert.equal(s.change_fc, 10000); assert.equal(s.receipt_no, receiptNo(s.id));
       const info = await agent.ok('GET', '/api/agency/info');
@@ -128,6 +143,20 @@ try {
       assert.equal(info.cash.filter((c) => c.kind === 'vente' && c.method === 'cash').reduce((t, c) => t + c.total, 0), 10000);
       const card = await agent.ok('POST', '/api/agency/sales', { pay_method: 'carte', items: [{ product_id: starch.id, qty: 1 }] });
       assert.equal(card.total_fc, 6000); assert.equal(card.change_fc, 0);
+    });
+    await check('remises en % enregistrées par ligne ; 100 % = gratuit ; > 100 % refusé sans rien vendre', async () => {
+      const { db } = await import('../src/db.js');
+      const lines = db.prepare('SELECT product_id, discount_pct, discount_fc FROM sale_items WHERE sale_id = ? ORDER BY product_id').all(saleId);
+      assert.deepEqual(lines.find((l) => l.product_id === crackers.id), { product_id: crackers.id, discount_pct: 20, discount_fc: 1000 });
+      assert.equal(lines.find((l) => l.product_id === starch.id).discount_fc, 0);
+      assert.equal(db.prepare('SELECT discount_fc FROM sales WHERE id = ?').get(saleId).discount_fc, 1000);
+      const before = (await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty;
+      const bad = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 99999, items: [{ product_id: starch.id, qty: 1, discount_pct: 150 }] });
+      assert.equal(bad.status, 400); assert.match(bad.data.error, /150 % impossible.*maximum 100 %/);
+      assert.equal((await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty, before);
+      // reçu insuffisant après remises → bloqué
+      const low = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 2999, items: [{ product_id: starch.id, qty: 1, discount_pct: 50 }] });
+      assert.equal(low.status, 400); assert.match(low.data.error, /insuffisant/);
     });
     await check('stock en transaction : montant insuffisant ou stock insuffisant → rien n’est vendu, rien ne bouge', async () => {
       const before = (await agent.ok('GET', '/api/agency/info')).products;
@@ -144,7 +173,7 @@ try {
       await admin.ok('PUT', '/api/admin/rates', { settings: { company_address: 'Av. du Commerce 12, Gombe', company_phone: '+243 81 000 0000' } });
       const r = await agent.call('GET', `/api/agency/sales/${saleId}/recu`);
       assert.equal(r.status, 200); r.data = r.data.replace(/[\u202f\u00a0]/g, ' ');
-      for (const t of [receiptNo(saleId), 'Av. du Commerce 12, Gombe', '+243 81 000 0000', 'Sous-total', '11 000 FC', 'Remise', '1 000 FC', 'Montant reçu', '20 000 FC',
+      for (const t of [receiptNo(saleId), 'Av. du Commerce 12, Gombe', '+243 81 000 0000', 'Sous-total', '11 000 FC', 'Remise 20 %', '− 1 000 FC', 'Total de la ligne', '4 000 FC', 'Remise totale', 'Montant reçu', '20 000 FC',
         'Monnaie rendue', '10 000 FC', 'Merci de votre achat !', '<svg', 'data-share', 'data-print', 'Nouvelle vente', 'Espèces']) assert.ok(r.data.includes(t), t);
       assert.match(r.data, /<script nonce="[^"]+">/);
     });

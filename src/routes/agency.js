@@ -6,7 +6,7 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
-import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg } from '../pos.js';
+import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine } from '../pos.js';
 
 const r = express.Router();
 
@@ -74,12 +74,12 @@ r.get('/products/barcode/:code', (req, res) => {
   res.json(p);
 });
 
-// Vente d'articles et de services : tout passe par l'écran d'encaissement (remise, montant reçu, monnaie).
+// Vente d'articles et de services : tout passe par l'écran d'encaissement (remise % par ligne, montant reçu, monnaie).
 r.post('/sales', (req, res) => {
   const items = (req.body.items || []).filter((i) => Number(i.qty) > 0);
   if (!items.length) fail(400, 'Panier vide');
   const sale = tx(() => {
-    let subtotal = 0;
+    let subtotal = 0, discount = 0;
     const lines = items.map((i) => {
       const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(i.product_id) || fail(400, 'Article inconnu');
       const qty = Math.round(Number(i.qty));
@@ -89,15 +89,16 @@ r.post('/sales', (req, res) => {
         if (!st || st.qty < qty) fail(409, `Stock insuffisant : ${p.name}`);
         db.prepare('UPDATE stock SET qty = qty - ? WHERE agency_id = ? AND product_id = ?').run(qty, req.agency.id, p.id);
       }
-      subtotal += qty * p.price_fc;
-      return { p, qty };
+      const l = priceLine({ qty, price: p.price_fc, pct: i.discount_pct, name: p.name }); // le vendeur choisit le %
+      subtotal += l.gross; discount += l.discount;
+      return { p, qty, ...l };
     });
-    const c = checkout({ subtotal, discount: req.body.discount_fc, method: req.body.pay_method, received: req.body.amount_received_fc });
+    const c = checkout({ subtotal, discount, method: req.body.pay_method, received: req.body.amount_received_fc });
     const sid = db.prepare(`INSERT INTO sales (agency_id, user_id, total_fc, pay_method, discount_fc, amount_received_fc, change_fc)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(req.agency.id, req.user.id, c.total, req.body.pay_method, c.discount, c.received, c.change).lastInsertRowid;
     for (const l of lines) {
-      db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc) VALUES (?, ?, ?, ?, ?)')
-        .run(sid, l.p.id, l.qty, l.p.price_fc, Math.round(Number(l.p.purchase_price_fc) || 0));
+      db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc, discount_pct, discount_fc) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(sid, l.p.id, l.qty, l.p.price_fc, Math.round(Number(l.p.purchase_price_fc) || 0), l.pct, l.discount);
     }
     // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
     db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
@@ -136,12 +137,13 @@ r.get('/sales/:id/recu', (req, res) => {
   const items = db.prepare('SELECT i.*, p.name FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id = ?').all(s.id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fc = (n) => `${Number(n || 0).toLocaleString('fr-FR')} FC`;
+  const pctTxt = (n) => Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
   const no = receiptNo(s.id), company = setting('company_name', 'Fenix Delivery');
   const subtotal = items.reduce((t, i) => t + i.qty * i.unit_price_fc, 0);
   const received = s.amount_received_fc ?? s.total_fc;
   const addr = setting('company_address', ''), phone = setting('company_phone', '');
   const when = new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { timeZone: 'Africa/Kinshasa', dateStyle: 'short', timeStyle: 'short' });
-  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc)}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})\nMerci de votre achat !`;
+  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})\nMerci de votre achat !`;
   const back = req.user.role === 'admin' ? `/agence/?agency_id=${req.agency.id}#vente` : '/agence/#vente';
   res.type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reçu ${esc(no)}</title><link rel="stylesheet" href="/assets/label.css"></head><body>
@@ -149,9 +151,11 @@ r.get('/sales/:id/recu', (req, res) => {
 <div class="receipt"><b class="r-company">${esc(company)}</b>
 ${addr ? `<div>${esc(addr)}</div>` : ''}${phone ? `<div>Tél. ${esc(phone)}</div>` : ''}
 <div>${esc(req.agency.name)}</div><div class="line"><span>Reçu ${esc(no)}</span><span>${esc(when)}</span></div><hr>
-${items.map((i) => `<div class="line"><span>${i.qty} × ${esc(i.name)}</span><span>${fc(i.qty * i.unit_price_fc)}</span></div>`).join('')}
+${items.map((i) => `<div class="line"><span>${i.qty} × ${esc(i.name)}</span><span>${fc(i.qty * i.unit_price_fc)}</span></div>
+${i.discount_fc ? `<div class="line r-disc"><span>Remise ${pctTxt(i.discount_pct)} %</span><span>− ${fc(i.discount_fc)}</span></div>
+<div class="line r-disc"><span>Total de la ligne</span><span>${fc(i.qty * i.unit_price_fc - i.discount_fc)}</span></div>` : ''}`).join('')}
 <hr><div class="line"><span>Sous-total</span><span>${fc(subtotal)}</span></div>
-<div class="line"><span>Remise</span><span>${s.discount_fc ? '− ' + fc(s.discount_fc) : fc(0)}</span></div>
+<div class="line"><span>Remise totale</span><span>${s.discount_fc ? '− ' + fc(s.discount_fc) : fc(0)}</span></div>
 <div class="line r-total"><b>Total</b><b>${fc(s.total_fc)}</b></div>
 <div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>
 <div class="line"><span>Monnaie rendue</span><span>${fc(s.change_fc)}</span></div>

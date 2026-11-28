@@ -22,3 +22,4 @@ body{margin:0;font-family:system-ui,sans-serif;color:#000}
 .receipt-tools button,.receipt-tools a{font:600 13px system-ui,sans-serif;padding:8px 12px;border-radius:10px;border:1px solid #F0905A;background:#281D12;color:#F5EDE2;text-decoration:none;cursor:pointer}
 .receipt-tools a.r-new{background:#F0905A;color:#110B06}
 @media print{.noprint{display:none!important}}
+.receipt .r-disc{font-size:11px;padding-left:4mm}

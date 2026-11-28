@@ -125,18 +125,28 @@ try {
     assert.equal(await page.textContent('#scanMsg'), 'Produit introuvable — vérifiez le code ou ajoutez le produit');
     assert.equal(await page.locator('#payDlg[open]').count(), 0);
     await shot('pos-4-caisse-panier');
-    // « Encaisser » rouvre le paiement ; remise, montant reçu, monnaie
+    // « Encaisser » rouvre le paiement ; remise en % sur la ligne, montant reçu, monnaie
     await page.click('#checkout'); await page.waitForSelector('#payDlg[open]');
-    await page.fill('#payDiscount', '500'); await page.fill('#payReceived', '1000');
-    assert.ok(await page.locator('#payGo').isDisabled(), 'bloqué si montant reçu < total');
+    const pct = page.locator('#payLines [data-pct]').first();
+    await pct.fill('150');
+    assert.match(await page.textContent('#payErr'), /150 % impossible pour « Biscuits crackers » : maximum 100 %/);
+    assert.ok(await page.locator('#payGo').isDisabled(), 'remise > 100 % refusée');
+    await pct.fill('100');
+    assert.equal(await money('#payTotal'), '0 FC'); // ligne gratuite
+    await pct.fill('20');
+    assert.equal(await money('#paySub'), '5 000 FC'); assert.equal(await money('#payDiscTotal'), '− 1 000 FC'); assert.equal(await money('#payTotal'), '4 000 FC');
+    assert.match(await money('#payLines [data-disc]'), /Remise 20 % : − 1 000 FC/); assert.equal(await money('#payLines [data-net]'), '4 000 FC');
+    await page.fill('#payReceived', '1000');
+    assert.ok(await page.locator('#payGo').isDisabled(), 'bloqué si montant reçu < total après remises');
     assert.ok(await page.locator('#payChange.bad').count());
     await page.fill('#payReceived', '10000');
-    assert.equal(await money('#payChange'), '5 500 FC');
+    assert.equal(await money('#payChange'), '6 000 FC');
     await shot('pos-5-encaissement');
     const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
     await popup.waitForLoadState();
     receipt = (await popup.textContent('body')).replace(/[  ]/g, ' ');
-    for (const t of ['#000001', 'Sous-total', '5 000 FC', 'Remise', 'Montant reçu', '10 000 FC', 'Monnaie rendue', '5 500 FC', 'Merci de votre achat !', 'Nouvelle vente', 'Partager']) assert.ok(receipt.includes(t), t);
+    for (const t of ['#000001', 'Sous-total', '5 000 FC', 'Remise 20 %', '− 1 000 FC', 'Total de la ligne', '4 000 FC', 'Remise totale', 'Montant reçu', '10 000 FC', 'Monnaie rendue', '6 000 FC',
+      'Merci de votre achat !', 'Nouvelle vente', 'Partager']) assert.ok(receipt.includes(t), t);
     assert.ok(await popup.locator('.r-code svg').isVisible());
     await shot('pos-6-recu', popup);
     await popup.close();
@@ -173,7 +183,7 @@ try {
     assert.match(await page.textContent('#hRows'), /#000001/);
     await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
     const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
-    assert.match(t, /Bénéfice brut/); assert.match(t, /1 500 FC/); // 4 500 − 2 × 1 500
+    assert.match(t, /Bénéfice brut/); assert.match(t, /1 000 FC/); // 4 000 (après 20 %) − 2 × 1 500
     await shot('pos-7-rapports');
   });
   assert.deepEqual(errors, []);

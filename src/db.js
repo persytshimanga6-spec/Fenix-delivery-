@@ -239,4 +239,7 @@ addColumn('sales', 'discount_fc', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('sales', 'amount_received_fc', 'INTEGER');
 addColumn('sales', 'change_fc', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('sale_items', 'unit_cost_fc', 'INTEGER NOT NULL DEFAULT 0');
+// Remise en % décidée par le vendeur sur chaque ligne ; sales.discount_fc = somme des remises des lignes.
+addColumn('sale_items', 'discount_pct', 'REAL NOT NULL DEFAULT 0');
+addColumn('sale_items', 'discount_fc', 'INTEGER NOT NULL DEFAULT 0');
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');

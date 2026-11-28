@@ -150,8 +150,9 @@
 <dialog id="payDlg" aria-labelledby="payTitle"><form id="payForm" class="card stack" method="dialog">
   <div class="spread"><h2 id="payTitle" style="margin:0">Encaissement</h2><button type="button" data-cancel aria-label="Fermer">×</button></div>
   <div id="payLines" class="small"></div>
+  <p class="tiny muted" style="margin:0">Remise en % sur chaque article : vous la décidez maintenant (0 = pas de remise, 100 = gratuit).</p>
   <div class="spread"><span>Sous-total</span><strong id="paySub"></strong></div>
-  <label class="f">Remise (FC)<input id="payDiscount" type="number" min="0" step="1" value="0" inputmode="numeric"></label>
+  <div class="spread"><span>Remise totale</span><strong id="payDiscTotal"></strong></div>
   <div class="spread"><span class="label" style="font-size:13px">Total</span><strong id="payTotal" style="font-size:26px"></strong></div>
   <div class="label">Moyen de paiement</div><div class="pills" id="payMethod"></div>
   <p id="payHint" class="tiny muted" style="margin:0"></p>

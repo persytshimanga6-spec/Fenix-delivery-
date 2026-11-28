@@ -9,6 +9,8 @@ const pw = await import(process.env.PLAYWRIGHT || 'playwright-core').catch(() =>
 const chrome = [process.env.CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => p && fs.existsSync(p));
 if (!pw || !chrome) { console.log('Caisse : test navigateur ignoré (Chrome / playwright-core absents).'); process.exit(0); }
 
+const { startOffMock } = await import('./off-mock.js');
+const off = await startOffMock(); // faux Open Food Facts
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-uipos-'));
 Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
 const { app } = await import('../src/server.js');
@@ -58,6 +60,39 @@ try {
     assert.ok(await page.locator('text=/Tous les produits \\(\\d+\\)/').isVisible());
     assert.ok(await page.locator('#pList img.thumb').first().isVisible(), 'photo dans la liste');
     await shot('pos-3-liste-produits');
+  });
+
+  await check('scan pour AJOUTER : nom trouvé en ligne (modifiable), sinon « Article XXXX », erreur → aucun message d’erreur', async () => {
+    const fresh = async () => { await page.click('#newProd'); await page.waitForSelector('#pf'); };
+    const type = async (code) => { await page.fill('#pfCode', code); await page.press('#pfCode', 'Enter'); };
+    await page.click('[data-go=articles]'); await page.waitForSelector('#newProd');
+    // trouvé : SunnyD
+    await fresh(); await type('050200500145');
+    await page.waitForFunction(() => document.querySelector('#pfName').value === 'SunnyD Tangy Original');
+    assert.equal(await page.textContent('#pfNameNote'), 'Nom trouvé en ligne — tu peux le modifier');
+    assert.equal(await page.inputValue('[name=category]'), 'Boissons');
+    assert.match(await page.textContent('#pfBan'), /SunnyD Tangy Original/);
+    await shot('pos-8-nom-trouve-en-ligne');
+    await page.fill('#pfName', 'SunnyD Tangy Original 1 L'); // modifiable à la main
+    await page.fill('[name=price_fc]', '4500'); await page.fill('[name=initial_qty]', '6');
+    await page.click('#pf button.primary'); await page.waitForSelector('text=SunnyD Tangy Original 1 L');
+    // pas trouvé : repli
+    await fresh(); await type('4000000000017'); await page.waitForTimeout(400);
+    assert.equal(await page.inputValue('#pfName'), 'Article 0017'); assert.ok(await page.locator('#pfNameNote.hidden').count());
+    assert.match(await page.textContent('#pfBan'), /Code-barres : 4000000000017 — Remplissez le nom/);
+    await page.fill('[name=category]', 'Fournitures'); await page.fill('[name=price_fc]', '800');
+    await page.click('#pf button.primary'); await page.waitForSelector('text=Article 0017');
+    // erreur et délai dépassé : repli, pas de message d'erreur
+    for (const code of ['1111111111111', '3333333333333']) {
+      await fresh(); await type(code); await page.waitForTimeout(900);
+      assert.equal(await page.inputValue('#pfName'), `Article ${code.slice(-4)}`);
+      assert.equal(await page.locator('.toast.err').count(), 0);
+      await page.click('[data-close]');
+    }
+    // code déjà enregistré : refusé
+    await fresh(); await type('050200500145');
+    assert.match(await page.textContent('#pfBan'), /déjà enregistré/);
+    await page.click('[data-close]');
   });
 
   await check('code PIN vendeur défini dans Tarifs et réglages', async () => {
@@ -121,5 +156,5 @@ try {
   console.error('\nÉCHEC :', e.message);
   process.exitCode = 1;
 } finally {
-  await b.close(); server.close(); fs.rmSync(dir, { recursive: true, force: true });
+  await b.close(); server.close(); off.close(); fs.rmSync(dir, { recursive: true, force: true });
 }

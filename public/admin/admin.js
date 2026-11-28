@@ -64,7 +64,8 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
       <div class="row" style="flex-wrap:nowrap"><input name="barcode" id="pfCode" placeholder="Scanner ou saisir le code-barres" value="${esc(p.barcode || barcode)}" autocomplete="off" style="flex:1">
       <button type="button" class="blue" id="pfScan">Scanner</button></div>
       <div id="pfBan" class="pos-banner hidden" role="status"></div></div>
-    <label class="f">Nom du produit<input name="name" id="pfName" required value="${esc(p.name || '')}"></label>
+    <label class="f">Nom du produit<input name="name" id="pfName" required value="${esc(p.name || '')}">
+      <span id="pfNameNote" class="tiny muted hidden" role="status"></span></label>
     <label class="f">Catégorie<input name="category" list="pfCats" required value="${esc(p.category || '')}" placeholder="Choisir une catégorie">
       <datalist id="pfCats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
     <div class="two"><label class="f">Prix d'achat (FC)<input name="purchase_price_fc" type="number" min="0" inputmode="numeric" value="${esc(p.purchase_price_fc ?? '')}"></label>
@@ -89,18 +90,40 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
     photoFile = f; removePhoto = false; preview(URL.createObjectURL(f));
   };
   $('#pfX').onclick = (e) => { e.preventDefault(); e.stopPropagation(); photoFile = null; removePhoto = !!p.photo_url; $('#pfFile').value = ''; preview(null); };
-  const captured = (code) => {
+  // Nom trouvé en ligne (Open Food Facts, gratuit) pour un produit qu'on AJOUTE. Le nom et la catégorie restent modifiables ;
+  // on ne remplace jamais ce que la personne a tapé elle-même. Pas de photo ni de prix récupérés.
+  let autoName = null, autoCat = null, lastCode = null, lookupId = 0;
+  const note = (t) => { $('#pfNameNote').textContent = t || ''; $('#pfNameNote').classList.toggle('hidden', !t); };
+  const setAuto = (field, value, prev) => { const el = $(field); if (!el.value || el.value === prev) { el.value = value; return value; } return prev; };
+  const captured = async (code) => {
     code = String(code || '').trim().replace(/\s+/g, '');
-    if (!code) return;
+    if (!code || code === lastCode) return;
+    lastCode = code;
     $('#pfCode').value = code;
     const other = products.find((x) => x.barcode === code && x.id !== p.id);
     if (other) return ban(`Ce code-barres est déjà enregistré : « ${other.name} ». Ouvrez ce produit pour le modifier.`, 'warn');
     ban(`Code-barres : ${code} — Remplissez le nom et le prix de vente ci-dessous, puis touchez « Enregistrer le produit ».`);
     toast(`Code-barres capturé : ${code}`);
-    if (!product && !$('#pfName').value) $('#pfName').value = `Article ${code.slice(-4)}`; // modifiable
+    if (product) return; // modification : on ne touche pas au nom
+    autoName = setAuto('#pfName', `Article ${code.slice(-4)}`, autoName); // repli, modifiable
+    note('Recherche du nom en ligne…');
+    const id = ++lookupId;
+    let r = { found: false };
+    try { r = await api(`/api/admin/products/lookup/${encodeURIComponent(code)}`); } catch { /* jamais bloquant */ }
+    if (id !== lookupId || !$('#pf')) return; // un autre code a été scanné entre-temps, ou fiche fermée
+    if (!r.found) return note('');
+    autoName = setAuto('#pfName', r.name, autoName);
+    if (r.category) {
+      if (![...$('#pfCats').options].some((o) => o.value === r.category)) $('#pfCats').insertAdjacentHTML('afterbegin', `<option value="${esc(r.category)}">`);
+      autoCat = setAuto('[name=category]', r.category, autoCat);
+    }
+    note($('#pfName').value === r.name ? 'Nom trouvé en ligne — tu peux le modifier' : `Nom trouvé en ligne : « ${r.name} » (le tien est gardé)`);
+    ban(`Code-barres : ${code} — ${r.name}. Complétez le prix de vente ci-dessous, puis touchez « Enregistrer le produit ».`);
   };
   $('#pfScan').onclick = async () => captured(await scanCode());
   $('#pfCode').onchange = () => captured($('#pfCode').value);
+  $('#pfCode').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); captured($('#pfCode').value); } };
+  $('#pfName').oninput = () => note('');
   if (barcode) captured(barcode);
   $('#pf').onsubmit = run(async (e) => {
     e.preventDefault();

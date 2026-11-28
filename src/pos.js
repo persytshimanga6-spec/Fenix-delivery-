@@ -85,3 +85,46 @@ export function imageType(file) {
   if (b.toString('latin1', 4, 8) === 'ftyp' && /^(heic|heix|mif1|msf1|hevc)$/.test(b.toString('latin1', 8, 12))) return 'heic';
   return null;
 }
+
+// ----- Nom d'un produit trouvé en ligne (Open Food Facts : base gratuite, sans clé ni compte) -----
+// Seulement pour AJOUTER un produit au back-office. Jamais de prix ni de photo : ils restent saisis par Fenix.
+const OFF_CATEGORIES = [ // première correspondance gagne (tags Open Food Facts → catégorie proposée, modifiable)
+  [/^en:(fruit-juices|juices|fruit-based-beverages|nectars|.*-juices)$/, 'Boissons'], [/^en:(beverages|drinks|waters|sodas|carbonated-drinks|energy-drinks|teas|coffees)$/, 'Boissons'],
+  [/^en:(biscuits|crackers|cookies|biscuits-and-cakes|snacks|sweet-snacks|salty-snacks|chips-and-fries|crisps)$/, 'Biscuits et snacks'],
+  [/^en:(chocolates|confectioneries|candies|sweets)$/, 'Confiserie'], [/^en:(dairies|milks|cheeses|yogurts)$/, 'Produits laitiers'],
+  [/^en:(breakfast-cereals|cereals-and-potatoes|cereals-and-their-products|pastas|rices|flours)$/, 'Épicerie'], [/^en:(canned-foods|condiments|sauces|spreads|oils|groceries)$/, 'Épicerie'],
+  [/^en:(baby-foods|baby-milks)$/, 'Bébé'], [/^en:(cleaning-products|household|laundry|detergents|starches)$/, 'Entretien'],
+  [/^en:(cosmetics|hygiene|soaps|shampoos|toothpastes|body-care)$/, 'Hygiène et beauté']
+];
+export function offProduct(json) {
+  const p = json && (json.status === 1 || json.status === '1') ? json.product : null;
+  if (!p || typeof p !== 'object') return { found: false };
+  const clean = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const name = clean(p.product_name_fr || p.product_name || p.generic_name_fr || p.generic_name);
+  const brand = clean(String(p.brands || '').split(',')[0]);
+  if (!name && !brand) return { found: false };
+  // Marque + nom, sans répéter la marque si le nom la contient déjà.
+  const full = !brand ? name : !name ? brand : name.toLowerCase().includes(brand.toLowerCase()) ? name : `${brand} ${name}`;
+  const tags = Array.isArray(p.categories_tags) ? p.categories_tags.map(String) : [];
+  const category = (tags.map((t) => OFF_CATEGORIES.find(([re]) => re.test(t))?.[1]).find(Boolean)) || null;
+  const categories = clean(p.categories_fr || p.categories).split(',').map(clean).filter(Boolean).slice(0, 5);
+  return { found: true, name: full.slice(0, 120), brand: brand || null, categories, category };
+}
+const offCache = new Map();
+export async function lookupBarcode(code) {
+  if (!/^\d{6,14}$/.test(String(code))) return { found: false }; // seuls les codes-barres produits (EAN, UPC) existent là-bas
+  const hit = offCache.get(code);
+  if (hit && Date.now() - hit.at < 24 * 3600e3) return hit.data;
+  let data = { found: false }, answered = false;
+  try {
+    const base = (process.env.OFF_URL || 'https://world.openfoodfacts.org').replace(/\/+$/, '');
+    const r = await fetch(`${base}/api/v0/product/${code}.json`, {
+      headers: { 'user-agent': 'FenixDelivery/1.0', accept: 'application/json' },
+      signal: AbortSignal.timeout(Number(process.env.OFF_TIMEOUT_MS) || 5000)
+    });
+    if (r.ok) { data = offProduct(await r.json()); answered = true; }
+  } catch { data = { found: false }; } // pas d'internet, délai dépassé, réponse bizarre : on n'empêche jamais l'ajout
+  if (answered) offCache.set(code, { at: Date.now(), data }); // une panne n'est pas gardée en mémoire
+  if (offCache.size > 1000) offCache.delete(offCache.keys().next().value);
+  return data;
+}

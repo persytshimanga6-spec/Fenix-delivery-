@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 // Base temporaire AVANT tout import du code (src/pos.js charge la base de données).
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fenix-pos-'));
 Object.assign(process.env, { DATA_DIR: dir, NO_LISTEN: '1', SEED_DEMO: '1', NODE_ENV: 'test', ADMIN_PHONE: '0800000000', ADMIN_PASSWORD: 'admin123' });
-const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg } = await import('../src/pos.js');
+const { startOffMock } = await import('./off-mock.js');
+const off = await startOffMock();
+const { checkout, receiptNo, parseSaleQuery, isLowStock, grossProfit, cleanBarcode, code128Svg, offProduct } = await import('../src/pos.js');
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ✓ ${name}`); };
@@ -44,6 +46,14 @@ try {
     assert.match(svg, /^<svg/); assert.ok((svg.match(/<rect /g) || []).length > 20);
   });
 
+  await check('nom trouvé en ligne (Open Food Facts) : marque + nom, sans répétition, catégorie proposée', () => {
+    assert.deepEqual(offProduct({ status: 1, product: { product_name: 'Tangy Original', brands: 'SunnyD', categories_tags: ['en:beverages', 'en:fruit-juices'], categories: 'Beverages, Fruit juices' } }),
+      { found: true, name: 'SunnyD Tangy Original', brand: 'SunnyD', categories: ['Beverages', 'Fruit juices'], category: 'Boissons' });
+    assert.equal(offProduct({ status: 1, product: { product_name: 'Nutella pâte à tartiner', brands: 'Nutella, Ferrero' } }).name, 'Nutella pâte à tartiner');
+    assert.equal(offProduct({ status: 1, product: { product_name_fr: 'Biscuits', product_name: 'Crackers', brands: '' } }).name, 'Biscuits');
+    for (const bad of [null, {}, { status: 0 }, { status: 1 }, { status: 1, product: 'x' }, { status: 1, product: { brands: ' ' } }]) assert.deepEqual(offProduct(bad), { found: false });
+  });
+
   // ----- Avec le serveur et une base temporaire -----
   const { app } = await import('../src/server.js');
   const server = app.listen(0);
@@ -65,6 +75,25 @@ try {
     await admin.login('0800000000', 'admin123'); await agent.login('0830000001', 'demo123');
     const info0 = await agent.ok('GET', '/api/agency/info');
     const agencyId = info0.agency.id;
+    console.log('Caisse : nom trouvé en ligne');
+    await check('recherche en ligne : trouvé, inconnu, erreur, réponse bizarre, délai dépassé → jamais d’erreur', async () => {
+      const r = await admin.ok('GET', '/api/admin/products/lookup/050200500145');
+      assert.deepEqual([r.found, r.name, r.brand, r.category], [true, 'SunnyD Tangy Original', 'SunnyD', 'Boissons']);
+      assert.ok(off.calls.some((c) => c.ua === 'FenixDelivery/1.0' && c.url === '/api/v0/product/050200500145.json'));
+      for (const code of ['0000000000000', '1111111111111', '2222222222222', '3333333333333', 'abc', '12', '%3Cx%3E']) {
+        const x = await admin.call('GET', `/api/admin/products/lookup/${code}`);
+        assert.equal(x.status, 200, code); assert.deepEqual(x.data, { found: false }, code);
+      }
+      assert.equal((await agent.call('GET', '/api/admin/products/lookup/050200500145')).status, 403); // back-office seulement
+      // Pas trouvé en ligne : le produit s'enregistre normalement avec le nom de repli.
+      assert.deepEqual(await admin.ok('GET', '/api/admin/products/lookup/4000000000017'), { found: false });
+      const p = await admin.ok('POST', '/api/admin/products', { name: 'Article 0017', category: 'Fournitures', price_fc: 1000, barcode: '4000000000017' });
+      assert.ok(p.id);
+      // Trouvé en ligne : le nom reste modifiable (on enregistre le nom choisi par la personne).
+      const q = await admin.ok('POST', '/api/admin/products', { name: 'Jus SunnyD 1 L', category: 'Boissons', price_fc: 4500, barcode: '050200500145' });
+      assert.equal((await admin.ok('GET', '/api/admin/products')).products.find((x) => x.id === q.id).name, 'Jus SunnyD 1 L');
+      assert.equal((await admin.call('POST', '/api/admin/products', { name: 'Autre', category: 'Boissons', price_fc: 1, barcode: '050200500145' })).status, 409);
+    });
     console.log('Caisse : produits, scan, vente');
     let crackers, starch;
     await check('produit avec code-barres, prix d’achat, seuil, stock initial dans l’agence choisie ; code-barres en double refusé', async () => {
@@ -172,7 +201,7 @@ try {
       await admin.ok('POST', '/api/admin/seller-pin/check', { pin: '1357' });
       assert.equal((await agent.call('PUT', '/api/admin/seller-pin', { pin: '0000' })).status, 403); // l'agent ne règle pas le PIN
     });
-  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { server.close(); off.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   console.log(`\nCaisse au comptoir : ${passed} contrôles réussis.`);
 } catch (e) {
   console.error('\nÉCHEC :', e.message);

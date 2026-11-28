@@ -8,7 +8,7 @@ import { hash, normPhone, checkPassword, revokeAllFor } from '../auth.js';
 import { createShipment, mustGet, move, depotScan, amountDue, confirmPayment, renewOtp } from '../shipments.js';
 import { createDriver, decide } from '../drivers.js';
 import { searchSales } from './agency.js';
-import { cleanBarcode, grossProfit, receiptNo, imageType } from '../pos.js';
+import { cleanBarcode, grossProfit, receiptNo, imageType, lookupBarcode } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
 import path from 'node:path';
@@ -250,6 +250,12 @@ r.get('/products', (_req, res) => res.json({
   products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all(),
   stock: db.prepare('SELECT * FROM stock').all()
 }));
+// Nom du produit trouvé en ligne (Open Food Facts, gratuit). Ne renvoie JAMAIS d'erreur : { found: false } au pire.
+r.get('/products/lookup/:code', limits.lookup, async (req, res) => {
+  let code = null;
+  try { code = cleanBarcode(req.params.code); } catch { /* code bizarre */ }
+  res.json(code ? await lookupBarcode(code) : { found: false });
+});
 r.get('/products/barcode/:code', (req, res) => {
   const p = db.prepare(`SELECT ${PRODUCT_COLS} FROM products p WHERE p.barcode = ?`).get(cleanBarcode(req.params.code));
   if (!p) fail(404, 'Produit introuvable — vérifiez le code ou ajoutez le produit');

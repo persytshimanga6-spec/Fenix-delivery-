@@ -8,6 +8,15 @@ import { db, setting } from './db.js';
 
 export const POSTAL_SEED = process.env.POSTAL_SEED_FILE
   || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'fenix-postal-codes-rdc-seed.sql');
+/**
+ * Clé de comparaison d'une commune de Kinshasa (sans accents, majuscules, sans espaces ni tirets).
+ * ocpt.cd écrit 2 communes autrement que Fenix : LINGAWALA = Lingwala, KINSENSO = Kisenso.
+ */
+export const COMMUNE_ALIASES = { LINGAWALA: 'LINGWALA', KINSENSO: 'KISENSO' };
+export function communeKey(v) {
+  const k = String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return COMMUNE_ALIASES[k] || k;
+}
 const TABLES = ['postal_provinces', 'postal_villes', 'postal_quartiers'];
 const REQUIRED = {
   postal_provinces: ['code', 'nom'],

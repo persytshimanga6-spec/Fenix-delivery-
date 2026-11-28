@@ -23,4 +23,6 @@ INSERT OR IGNORE INTO postal_quartiers (id, province_code, ville_id, commune, no
   (9, '32', 6, 'GUNGU', 'GUNGU', '3203011', NULL),
   (10, '32', 6, 'GUNGU', 'GUNGU', '3203020', NULL),
   (11, '32', 6, 'GUNGU', 'KILEMBE', '3203030', NULL),
-  (12, '73', 7, 'KAMINA', '14', '7301014', NULL);
+  (12, '73', 7, 'KAMINA', '14', '7301014', NULL),
+  (13, '10', 1, 'LINGAWALA', 'LUMUMBA', '1005010', NULL),
+  (14, '10', 1, 'KINSENSO', 'AMBA', '1011020', NULL);

@@ -60,6 +60,17 @@ try {
     await page.waitForFunction(() => document.querySelector('#pCode').value === '1016020');
     assert.equal(await page.$eval('#pCom', (e) => e.value), 'SELEMBAO');
   });
+  await check('Lingwala et Kisenso : la commune du devis est proposée d’office (LINGAWALA, KINSENSO)', async () => {
+    for (const [fen, ocpt] of [['Lingwala', 'LINGAWALA'], ['Kisenso', 'KINSENSO']]) {
+      await page.click('[data-back="1"]'); await page.selectOption('#qTo', fen); await page.waitForTimeout(300); await page.click('#go2');
+      await page.waitForFunction((c) => document.querySelector('#pCom').value === c, ocpt);
+    }
+    // et dans l'autre sens : choisir LINGAWALA dans la liste remet « Lingwala » au devis
+    await sel('#pCom', 'LINGAWALA'); await page.waitForFunction(() => document.querySelector('#qTo').value === 'Lingwala');
+    await page.click('[data-back="1"]'); await page.selectOption('#qTo', 'Selembao'); await page.waitForTimeout(300); await page.click('#go2');
+    await page.waitForFunction(() => document.querySelector('#pCom').value === 'SELEMBAO');
+    await sel('#pQuart', 'CITE-VERTE');
+  });
   let trk;
   await check('réservation complète : 1016020 sur l’étiquette et la page de suivi', async () => {
     const f = { sender_nom: 'Tshimanga', sender_postnom: 'Tshimena', sender_prenom: 'Persy', sender_phone: '0817777777', from_landmark: 'Arrêt Righini',

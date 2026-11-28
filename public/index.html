@@ -221,7 +221,9 @@ $('#payForm').onsubmit = run(async (e) => {
 });
 // ---------------- Adresse postale : Province → Ville / Territoire → Commune → Quartier → code postal ----------------
 const P = { ready: false, prov: '10', quartiers: [] };
-const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// Même comparaison que le serveur : ocpt.cd écrit LINGAWALA et KINSENSO, Fenix écrit Lingwala et Kisenso.
+const ALIASES = { LINGAWALA: 'LINGWALA', KINSENSO: 'KISENSO' };
+const norm = (v) => { const k = String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return ALIASES[k] || k; };
 const opts = (list, ph) => `<option value="">${esc(ph)}</option>` + list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
 async function pVilles(keep) {
   P.prov = $('#pProv').value;

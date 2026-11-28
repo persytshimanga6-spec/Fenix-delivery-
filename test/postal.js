@@ -128,6 +128,20 @@ try {
     const mism = await call('POST', '/api/book', { ...book, to_quartier_id: adoula.id });
     assert.equal(mism.status, 400); assert.match(mism.data.error, /BANDALUNGWA, pas Selembao/);
   });
+  await check('Lingwala et Kisenso (ocpt.cd : LINGAWALA, KINSENSO) : acceptés, plus de refus à tort', async () => {
+    assert.equal(postal.communeKey('LINGAWALA'), postal.communeKey('Lingwala')); assert.equal(postal.communeKey('KINSENSO'), postal.communeKey('Kisenso'));
+    // chaque commune de Kinshasa sur ocpt.cd a son équivalent Fenix
+    const fenix = db.prepare('SELECT name FROM communes').all().map((x) => postal.communeKey(x.name));
+    const ocpt = db.prepare("SELECT DISTINCT commune FROM postal_quartiers WHERE province_code = '10'").all().map((x) => x.commune);
+    assert.deepEqual(ocpt.filter((c) => !fenix.includes(postal.communeKey(c))), []);
+    for (const [commune, fen, lat, lng] of [['LINGAWALA', 'Lingwala', -4.322, 15.298], ['KINSENSO', 'Kisenso', -4.42, 15.34]]) {
+      const q = db.prepare("SELECT id, nom, code_postal FROM postal_quartiers WHERE province_code = '10' AND commune = ? ORDER BY id LIMIT 1").get(commune);
+      const r = await ok('POST', '/api/book', { ...book, to_commune: fen, to_lat: lat, to_lng: lng, to_quartier_id: q.id });
+      const s = db.prepare('SELECT to_postal_code, to_postal_commune FROM shipments WHERE tracking = ?').get(r.tracking);
+      assert.deepEqual(s, { to_postal_code: q.code_postal, to_postal_commune: commune });
+      seen.push(`${fen} : quartier ${q.nom} (${commune}) → ${q.code_postal}, réservation acceptée`);
+    }
+  });
   await check('ancien colis sans code postal : étiquette, suivi et livreur normaux, sans erreur', async () => {
     const r = await ok('POST', '/api/book', book); // sans quartier, comme avant
     assert.equal(db.prepare('SELECT to_postal_code FROM shipments WHERE tracking = ?').get(r.tracking).to_postal_code, null);

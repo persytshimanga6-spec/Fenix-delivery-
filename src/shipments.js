@@ -6,7 +6,7 @@ import {
   SIZES, MOBILE, PAY_METHODS, STATUS_LABELS, publicUrl
 } from './logic.js';
 import { normPhone } from './auth.js';
-import { place as postalPlace } from './postal.js';
+import { place as postalPlace, communeKey } from './postal.js';
 import { notifyShipment, isEmail } from './notify.js';
 
 const email = (v) => (isEmail(v) ? String(v).trim().toLowerCase().slice(0, 120) : null);
@@ -129,8 +129,7 @@ export async function createShipment(input, actor, ctx = {}) {
   if (!d.pickup_agency_id && input.to_quartier_id) {
     const pl = postalPlace(input.to_quartier_id) || fail(400, 'Quartier inconnu : choisissez-le dans la liste');
     if (pl.province_code !== '10') fail(400, `Livraison hors Kinshasa (${pl.province}) : pas encore ouverte. Kinshasa est la zone pilote.`);
-    const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (norm(pl.commune) !== norm(d.to_commune)) fail(400, `Le quartier ${pl.quartier} est dans la commune ${pl.commune}, pas ${d.to_commune} : vérifiez la commune d’arrivée`);
+    if (communeKey(pl.commune) !== communeKey(d.to_commune)) fail(400, `Le quartier ${pl.quartier} est dans la commune ${pl.commune}, pas ${d.to_commune} : vérifiez la commune d’arrivée`);
     Object.assign(d, { to_postal_code: pl.code_postal, to_quartier: pl.quartier, to_postal_commune: pl.commune, to_ville: pl.ville, to_province: pl.province });
   }
   if (d.pickup_agency_id && !db.prepare('SELECT 1 FROM agencies WHERE id = ? AND active = 1').get(d.pickup_agency_id)) fail(400, 'Agence de retrait inconnue');

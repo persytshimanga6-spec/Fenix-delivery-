@@ -150,6 +150,15 @@ try {
     seen.push(`Mode administrateur (Jean, son mot de passe + PIN) : « ${nb(await page.textContent('#ownerErr'))} »`);
     await shot('mgr-3-mode-admin-refuse');
   });
+  await check('caisse (vendeur) : « Mode administrateur » caché', async () => {
+    const c2 = await b.newContext(); const p2 = await c2.newPage();
+    await p2.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
+    await p2.request.post(`${base}/api/login`, { data: { phone: '0830000001', password: 'demo123' } });
+    await p2.goto(`${base}/agence/#vente`); await p2.waitForSelector('#catalog .prod');
+    assert.equal(await p2.locator('#adminMode').isVisible(), false);
+    await c2.close();
+    seen.push('caisse du vendeur : « Mode administrateur » caché');
+  });
   await check('propriétaire depuis le compte de Jean : « Retour au mode administrateur » avec son mot de passe + PIN → back office complet', async () => {
     await page.fill('#ownerForm [name=phone]', '0800000000'); await page.fill('#ownerForm [name=password]', 'admin123'); await page.fill('#ownerForm [name=pin]', '2468');
     await page.click('#ownerForm button.primary');

@@ -449,7 +449,9 @@ $('#pinForm').onsubmit = run(async (e) => {
 });
 requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
   me = u;
-  if (u.role !== 'admin') $('#adminMode').classList.remove('hidden'); // visible pour manager et vendeur, accès refusé
+  // « Mode administrateur » : visible pour le manager (accès refusé sans le propriétaire), caché pour le vendeur.
+  if (u.role === 'manager') $('#adminMode').classList.remove('hidden');
+  if (u.role === 'agent') $('#adminMode').classList.add('hidden');
   if (u.role === 'manager') $('#backOffice').classList.remove('hidden');
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];

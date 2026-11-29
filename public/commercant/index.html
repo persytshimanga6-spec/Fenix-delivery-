@@ -239,7 +239,7 @@ const setMode = (v) => {
 };
 pills($('#mode'), [['domicile', 'À domicile'], ['agence', 'Retrait en agence']], order.mode, setMode);
 setMode('domicile');
-pills($('#size'), [['petit', 'Petit · enveloppe, bijou'], ['moyen', 'Moyen · chaussures'], ['grand', 'Grand · carton']], order.size, (v) => { order.size = v; quote(); });
+pills($('#size'), [['petit', 'Petit colis'], ['moyen', 'Moyen colis'], ['grand', 'Grand colis']], order.size, (v) => { order.size = v; quote(); });
 const goods = () => Number($('#codAmount').value) || 0;
 const payHint = () => {
   const g = goods();

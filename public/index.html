@@ -172,7 +172,7 @@ const update = run(async () => {
   $('#qPrice').textContent = fc(B.quote.price_fc);
   $('#go2').disabled = false;
 });
-pills($('#qSize'), [['petit', 'Petit · enveloppe'], ['moyen', 'Moyen · chaussures'], ['grand', 'Grand · carton']], B.size, (v) => { B.size = v; update(); });
+pills($('#qSize'), [['petit', 'Petit colis'], ['moyen', 'Moyen colis'], ['grand', 'Grand colis']], B.size, (v) => { B.size = v; update(); });
 ['#qFrom', '#qTo', '#qExpress'].forEach((s) => ($(s).onchange = update));
 $('#go2').onclick = () => step(2);
 

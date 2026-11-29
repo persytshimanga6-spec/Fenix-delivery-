@@ -420,17 +420,23 @@ $('#out').onclick = (e) => { e.preventDefault(); logout(); };
 
 // ---------------- Mode vendeur (affichage du back-office) ----------------
 if (seller) {
-  $$('header nav a').forEach((a) => a.classList.toggle('hidden', !['#vente', '#'].includes(a.getAttribute('href')) || a.id === 'out'));
-  $('#adminMode').classList.remove('hidden'); $('#sellerBadge').classList.remove('hidden');
+  $$('header nav a').forEach((a) => a.classList.toggle('hidden', a.getAttribute('href') !== '#vente')); // Vente seulement
+  $('#sellerBadge').classList.remove('hidden'); // en Mode vendeur, le badge est la sortie (le bouton « Mode administrateur » reste caché)
 }
 // Manager et vendeur voient « Mode administrateur », mais l'accès est réservé au propriétaire :
 // le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
 let me = null;
-$('#adminMode').onclick = (e) => {
+const openAdminMode = (e) => {
   e.preventDefault();
   if (me?.role === 'admin') { $('#pinForm').reset(); $('#pinDlg').showModal(); $('[name=pin]', $('#pinForm')).focus(); return; }
   $('#ownerForm').reset(); $('#ownerErr').textContent = 'Accès réservé au propriétaire'; $('#ownerDlg').showModal();
 };
+$('#adminMode').onclick = openAdminMode;
+// Badge « Mode vendeur » : même action que le bouton (PIN pour le propriétaire, identifiants du propriétaire sinon).
+const badge = $('#sellerBadge');
+Object.assign(badge, { title: 'Revenir au back-office', tabIndex: 0, onclick: openAdminMode });
+badge.setAttribute('role', 'button'); badge.style.cursor = 'pointer';
+badge.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') openAdminMode(e); };
 $('#pinDlg').addEventListener('click', (e) => { if (e.target.closest('[data-cancel]')) $('#pinDlg').close(); });
 $('#ownerDlg').addEventListener('click', (e) => { if (e.target.closest('[data-cancel]')) $('#ownerDlg').close(); });
 $('#ownerForm').onsubmit = run(async (e) => {
@@ -450,9 +456,10 @@ $('#pinForm').onsubmit = run(async (e) => {
 requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
   me = u;
   // Seul le manager voit « Mode administrateur » (le vendeur ne le voit plus) ; l'accès reste réservé au propriétaire : le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
-  if (u.role === 'manager') $('#adminMode').classList.remove('hidden');
+  // En Mode vendeur (écran du vendeur), rien de plus : seulement Vente et le badge « Mode vendeur ».
+  if (u.role === 'manager' && !seller) $('#adminMode').classList.remove('hidden');
   if (u.role === 'agent') $('#adminMode').classList.add('hidden');
-  if (u.role === 'manager') $('#backOffice').classList.remove('hidden');
+  if (u.role === 'manager' && !seller) $('#backOffice').classList.remove('hidden');
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];
     if (!a) throw new Error('Créez d’abord une agence dans le back office');

@@ -178,9 +178,17 @@ try {
     const o = await open2('0800000000', 'admin123');
     assert.equal(await o.p2.locator('#adminMode').isVisible(), false, 'propriétaire hors Mode vendeur');
     assert.equal(await o.p2.locator('#backOffice').isVisible(), false, 'propriétaire : Back office'); await o.c2.close();
+    // Mode vendeur (écran du vendeur) : bouton caché pour tous ; le badge ouvre le PIN (propriétaire) ou les identifiants du propriétaire (manager).
     const os = await open2('0800000000', 'admin123', true);
-    assert.equal(await os.p2.locator('#adminMode').isVisible(), true, 'propriétaire en Mode vendeur'); await os.c2.close();
-    seen.push('Mode administrateur : vendeur caché (aussi en Mode vendeur) · manager visible · propriétaire caché hors Mode vendeur, visible en Mode vendeur');
+    assert.equal(await os.p2.locator('#adminMode').isVisible(), false, 'propriétaire en Mode vendeur');
+    await os.p2.click('#sellerBadge'); await os.p2.waitForSelector('#pinDlg[open]'); await os.c2.close();
+    const ms = await open2('0840000001', 'jean1234', true);
+    assert.equal(await ms.p2.locator('#adminMode').isVisible(), false, 'manager en Mode vendeur');
+    assert.equal(await ms.p2.locator('#backOffice').isVisible(), false, 'manager en Mode vendeur : Back office');
+    await ms.p2.click('#sellerBadge'); await ms.p2.waitForSelector('#ownerDlg[open]');
+    await ms.p2.fill('#ownerForm [name=phone]', '0800000000'); await ms.p2.fill('#ownerForm [name=password]', 'admin123'); await ms.p2.fill('#ownerForm [name=pin]', '2468');
+    await ms.p2.click('#ownerForm button.primary'); await ms.p2.waitForURL(/\/admin\//); await ms.c2.close();
+    seen.push('Mode administrateur : vendeur caché · manager visible · propriétaire caché ; en Mode vendeur : caché pour tous, badge → PIN (propriétaire) ou identifiants du propriétaire (manager)');
   });
   await check('propriétaire depuis le compte de Jean : « Retour au mode administrateur » avec son mot de passe + PIN → back office complet', async () => {
     await page.fill('#ownerForm [name=phone]', '0800000000'); await page.fill('#ownerForm [name=password]', 'admin123'); await page.fill('#ownerForm [name=pin]', '2468');

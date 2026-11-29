@@ -265,15 +265,27 @@ try {
     await page.click('#recuNew');
   });
 
-  await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {
+  await check('mode vendeur : la vente seulement, bouton « Mode administrateur » caché, badge cliquable, retour avec le code PIN', async () => {
     await page.goto(`${base}/admin/`); await page.waitForSelector('#sellerBtn:not([disabled])');
     await page.click('#sellerBtn');
     await page.waitForTimeout(600); if (await page.locator('#sellGo').count()) await page.click('#sellGo');
     await page.waitForURL(/\/agence\/.*#vente/); await page.waitForSelector('#sellerBadge:not(.hidden)');
     assert.ok(!(await page.locator('a[href="#envoi"]').isVisible()) && !(await page.locator('a[href="#caisse"]').isVisible()));
     await page.goto(`${base}/admin/#tarifs`); await page.waitForURL(/\/agence\//); // le back-office renvoie à la caisse
-    await page.click('#adminMode'); await page.fill('#pinForm [name=pin]', '1111'); await page.click('#pinForm button.primary');
-    await page.waitForTimeout(400); assert.match(await page.url(), /\/agence\//);
+    await page.waitForSelector('#sellerBadge:not(.hidden)');
+    assert.equal(await page.locator('#adminMode').isVisible(), false, 'bouton caché en Mode vendeur');
+    assert.equal(await page.locator('#backOffice').isVisible(), false);
+    const visibleNav = await page.$$eval('header nav a', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
+    assert.deepEqual(visibleNav, ['Vente']);
+    const badge = page.locator('#sellerBadge');
+    assert.equal(await badge.getAttribute('title'), 'Revenir au back-office');
+    assert.equal(await badge.getAttribute('role'), 'button');
+    assert.equal(await badge.evaluate((b) => getComputedStyle(b).cursor), 'pointer');
+    await badge.click(); await page.waitForSelector('#pinDlg[open]');
+    assert.equal(await page.locator('#ownerDlg[open]').count(), 0, 'propriétaire : fenêtre PIN');
+    await page.fill('#pinForm [name=pin]', '1111'); await page.click('#pinForm button.primary');
+    await page.waitForTimeout(400); assert.match(await page.url(), /\/agence\//); // PIN faux : refusé, on reste
+    assert.match(await page.textContent('body'), /Code PIN incorrect/);
     await page.fill('#pinForm [name=pin]', '2468'); await page.click('#pinForm button.primary');
     await page.waitForURL(/\/admin\//);
   });

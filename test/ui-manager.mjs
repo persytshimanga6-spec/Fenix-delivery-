@@ -138,20 +138,16 @@ try {
     await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#catalog .prod');
     assert.match(nb(await page.locator('#catalog .prod', { hasText: 'Carton moyen' }).textContent()), /2 700 FC/);
   });
-  await check('caisse (manager) : « Mode administrateur » visible, clic → « Accès réservé au propriétaire », PIN seul refusé', async () => {
-    assert.ok(await page.locator('#adminMode').isVisible());
-    await page.click('#adminMode'); await page.waitForSelector('#ownerDlg[open]');
-    assert.equal(await page.locator('#pinDlg[open]').count(), 0, 'pas la fenêtre PIN seule');
-    assert.equal(nb(await page.textContent('#ownerErr')), 'Accès réservé au propriétaire');
-    await page.fill('#ownerForm [name=phone]', '0840000001'); await page.fill('#ownerForm [name=password]', 'jean1234'); await page.fill('#ownerForm [name=pin]', '2468');
-    await page.click('#ownerForm button.primary'); await page.waitForTimeout(500);
-    assert.equal(nb(await page.textContent('#ownerErr')), 'Accès réservé au propriétaire');
-    assert.match(page.url(), /\/agence\//);
-    seen.push(`Mode administrateur (Jean, son mot de passe + PIN) : « ${nb(await page.textContent('#ownerErr'))} »`);
-    await shot('mgr-3-mode-admin-refuse');
+  await check('caisse (manager) : « Mode administrateur » caché, « Back office » visible', async () => {
+    assert.equal(await page.locator('#adminMode').isVisible(), false, 'manager : pas de Mode administrateur');
+    assert.equal(await page.locator('#backOffice').isVisible(), true, 'manager : Back office');
+    const nav = await page.$$eval('header nav a, header nav button', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.innerText.trim()).filter(Boolean));
+    seen.push(`menu du manager sur la Caisse : ${nav.join(' · ')}`);
+    assert.deepEqual(nav, ['Vente', 'Nouvel envoi', 'Paiements', 'Retrait', 'Réception', 'Boîtes postales', 'Caisse', 'Déconnexion', 'Back office']);
+    await shot('mgr-3-caisse-manager');
   });
-  await check('caisse : « Mode administrateur » caché pour le vendeur (même en Mode vendeur), visible pour le manager, caché pour le propriétaire hors Mode vendeur', async () => {
-    assert.equal(await page.locator('#adminMode').isVisible(), true, 'manager');
+  await check('caisse : « Mode administrateur » caché pour le vendeur et le manager, caché pour le propriétaire hors Mode vendeur ; en Mode vendeur le badge ramène au back-office', async () => {
+    assert.equal(await page.locator('#adminMode').isVisible(), false, 'manager');
     assert.equal(await page.locator('#backOffice').isVisible(), true, 'manager : Back office');
     const open2 = async (phone, password, seller) => {
       const c2 = await b.newContext(); const p2 = await c2.newPage();
@@ -186,14 +182,18 @@ try {
     assert.equal(await ms.p2.locator('#adminMode').isVisible(), false, 'manager en Mode vendeur');
     assert.equal(await ms.p2.locator('#backOffice').isVisible(), false, 'manager en Mode vendeur : Back office');
     await ms.p2.click('#sellerBadge'); await ms.p2.waitForSelector('#ownerDlg[open]');
+    assert.equal(await ms.p2.locator('#pinDlg[open]').count(), 0, 'pas la fenêtre PIN seule');
+    // Jean avec ses propres identifiants + PIN : refusé.
+    await ms.p2.fill('#ownerForm [name=phone]', '0840000001'); await ms.p2.fill('#ownerForm [name=password]', 'jean1234'); await ms.p2.fill('#ownerForm [name=pin]', '2468');
+    await ms.p2.click('#ownerForm button.primary'); await ms.p2.waitForTimeout(500);
+    assert.equal(nb(await ms.p2.textContent('#ownerErr')), 'Accès réservé au propriétaire'); assert.match(ms.p2.url(), /\/agence\//);
     await ms.p2.fill('#ownerForm [name=phone]', '0800000000'); await ms.p2.fill('#ownerForm [name=password]', 'admin123'); await ms.p2.fill('#ownerForm [name=pin]', '2468');
     await ms.p2.click('#ownerForm button.primary'); await ms.p2.waitForURL(/\/admin\//); await ms.c2.close();
-    seen.push('Mode administrateur : vendeur caché · manager visible · propriétaire caché ; en Mode vendeur : caché pour tous, badge → PIN (propriétaire) ou identifiants du propriétaire (manager)');
+    seen.push('Mode administrateur : vendeur caché · manager caché (Back office visible) · propriétaire caché ; en Mode vendeur : caché, badge → PIN (propriétaire) ou identifiants du propriétaire (manager, les siens refusés)');
   });
-  await check('propriétaire depuis le compte de Jean : « Retour au mode administrateur » avec son mot de passe + PIN → back office complet', async () => {
-    await page.fill('#ownerForm [name=phone]', '0800000000'); await page.fill('#ownerForm [name=password]', 'admin123'); await page.fill('#ownerForm [name=pin]', '2468');
-    await page.click('#ownerForm button.primary');
-    await page.waitForURL(/\/admin\//); await page.waitForSelector('#app:not(.hidden)');
+  await check('propriétaire : se déconnecte du compte de Jean et se connecte avec son propre compte → back office complet', async () => {
+    await page.click('#out'); await page.waitForTimeout(300);
+    await login('0800000000', 'admin123');
     await page.waitForFunction(() => /Propriétaire/.test(document.querySelector('#who').textContent));
     assert.ok(await page.locator('[data-go=tarifs]').isVisible()); assert.ok(await page.locator('[data-go=journal]').isVisible());
     seen.push(`après le retour : ${nb(await page.textContent('#who'))}`);

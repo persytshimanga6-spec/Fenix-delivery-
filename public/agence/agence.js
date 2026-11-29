@@ -455,10 +455,9 @@ $('#pinForm').onsubmit = run(async (e) => {
 });
 requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
   me = u;
-  // Seul le manager voit « Mode administrateur » (le vendeur ne le voit plus) ; l'accès reste réservé au propriétaire : le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
+  // « Mode administrateur » : caché pour le manager et le vendeur sur la Caisse. Seul le propriétaire en Mode vendeur le garde (sortie avec le code PIN).
+  if (u.role === 'manager' || u.role === 'agent') $('#adminMode').classList.add('hidden');
   // En Mode vendeur (écran du vendeur), rien de plus : seulement Vente et le badge « Mode vendeur ».
-  if (u.role === 'manager' && !seller) $('#adminMode').classList.remove('hidden');
-  if (u.role === 'agent') $('#adminMode').classList.add('hidden');
   if (u.role === 'manager' && !seller) $('#backOffice').classList.remove('hidden');
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];

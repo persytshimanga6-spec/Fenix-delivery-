@@ -449,7 +449,7 @@ $('#pinForm').onsubmit = run(async (e) => {
 });
 requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
   me = u;
-  // « Mode administrateur » : visible pour le manager (accès refusé sans le propriétaire), caché pour le vendeur.
+  // Seul le manager voit « Mode administrateur » (le vendeur ne le voit plus) ; l'accès reste réservé au propriétaire : le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
   if (u.role === 'manager') $('#adminMode').classList.remove('hidden');
   if (u.role === 'agent') $('#adminMode').classList.add('hidden');
   if (u.role === 'manager') $('#backOffice').classList.remove('hidden');

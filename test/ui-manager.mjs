@@ -150,14 +150,37 @@ try {
     seen.push(`Mode administrateur (Jean, son mot de passe + PIN) : « ${nb(await page.textContent('#ownerErr'))} »`);
     await shot('mgr-3-mode-admin-refuse');
   });
-  await check('caisse (vendeur) : « Mode administrateur » caché', async () => {
-    const c2 = await b.newContext(); const p2 = await c2.newPage();
-    await p2.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
-    await p2.request.post(`${base}/api/login`, { data: { phone: '0830000001', password: 'demo123' } });
-    await p2.goto(`${base}/agence/#vente`); await p2.waitForSelector('#catalog .prod');
-    assert.equal(await p2.locator('#adminMode').isVisible(), false);
-    await c2.close();
-    seen.push('caisse du vendeur : « Mode administrateur » caché');
+  await check('caisse : « Mode administrateur » caché pour le vendeur (même en Mode vendeur), visible pour le manager, caché pour le propriétaire hors Mode vendeur', async () => {
+    assert.equal(await page.locator('#adminMode').isVisible(), true, 'manager');
+    assert.equal(await page.locator('#backOffice').isVisible(), true, 'manager : Back office');
+    const open2 = async (phone, password, seller) => {
+      const c2 = await b.newContext(); const p2 = await c2.newPage();
+      await p2.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
+      if (seller) await p2.addInitScript(() => { try { localStorage.setItem('fx_seller_mode', '1'); } catch { /* rien */ } });
+      await p2.request.post(`${base}/api/login`, { data: { phone, password } });
+      await p2.goto(`${base}/agence/#vente`); await p2.waitForSelector('#catalog .prod');
+      return { c2, p2 };
+    };
+    // Vendeur (agent) : ni « Mode administrateur » ni « Back office », il vend normalement.
+    const v = await open2('0830000001', 'demo123');
+    assert.equal(await v.p2.locator('#adminMode').isVisible(), false, 'vendeur');
+    assert.equal(await v.p2.locator('#backOffice').isVisible(), false, 'vendeur : Back office');
+    const nav = await v.p2.$$eval('header nav a, header nav button', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.innerText.trim()).filter(Boolean));
+    seen.push(`menu du vendeur : ${nav.join(' · ')}`);
+    await v.p2.locator('#catalog .prod').first().click();
+    await v.p2.click('#checkout'); await v.p2.waitForSelector('#payDlg[open]');
+    await v.p2.fill('#payReceived', '100000'); await v.p2.click('#payGo'); await v.p2.waitForSelector('#recuDlg[open]');
+    await v.c2.close();
+    // Vendeur avec « Mode vendeur » actif sur l'appareil : toujours caché.
+    const vs = await open2('0830000001', 'demo123', true);
+    assert.equal(await vs.p2.locator('#adminMode').isVisible(), false, 'vendeur en Mode vendeur'); await vs.c2.close();
+    // Propriétaire hors Mode vendeur : caché ; en Mode vendeur : visible (fenêtre PIN, inchangé).
+    const o = await open2('0800000000', 'admin123');
+    assert.equal(await o.p2.locator('#adminMode').isVisible(), false, 'propriétaire hors Mode vendeur');
+    assert.equal(await o.p2.locator('#backOffice').isVisible(), false, 'propriétaire : Back office'); await o.c2.close();
+    const os = await open2('0800000000', 'admin123', true);
+    assert.equal(await os.p2.locator('#adminMode').isVisible(), true, 'propriétaire en Mode vendeur'); await os.c2.close();
+    seen.push('Mode administrateur : vendeur caché (aussi en Mode vendeur) · manager visible · propriétaire caché hors Mode vendeur, visible en Mode vendeur');
   });
   await check('propriétaire depuis le compte de Jean : « Retour au mode administrateur » avec son mot de passe + PIN → back office complet', async () => {
     await page.fill('#ownerForm [name=phone]', '0800000000'); await page.fill('#ownerForm [name=password]', 'admin123'); await page.fill('#ownerForm [name=pin]', '2468');
@@ -200,8 +223,8 @@ try {
     assert.ok(await page.locator('#jPrint').isVisible()); assert.equal(nb(await page.textContent('#jPrint')), 'Imprimer');
     await page.selectOption('#jF [name=action]', 'vente'); await page.click('#jF button.blue'); await page.waitForTimeout(300);
     const rows = await page.locator('#jTable tbody tr').count();
-    assert.equal(rows, 1); assert.match(nb(await page.textContent('#jTable tbody')), /Jean/);
-    seen.push(`journal filtré « Vente » : ${rows} ligne — ${nb(await page.textContent('#jTable tbody tr')).slice(0, 110)}`);
+    assert.equal(rows, 2); assert.match(nb(await page.textContent('#jTable tbody')), /Jean/); // vente de Jean + vente du vendeur (test du bouton)
+    seen.push(`journal filtré « Vente » : ${rows} lignes — ${nb(await page.textContent('#jTable tbody tr')).slice(0, 110)}`);
     await shot('mgr-4-journal');
   });
 

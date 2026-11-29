@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { log, search as searchJournal, ACTIONS, fcTxt } from '../journal.js';
+import { pricesOf, agencyPrice, setAgencyPrice, checkPriceGap } from '../prices.js';
 
 const r = express.Router();
 const int = (v) => Math.round(Number(v) || 0);
@@ -25,7 +26,7 @@ const MANAGER_ROUTES = [
   ['GET', /^\/products$/], ['GET', /^\/products\/(lookup|barcode)\/[^/]+$/], ['POST', /^\/products$/], ['PATCH', /^\/products\/\d+$/],
   ['POST', /^\/products\/\d+\/photo$/], ['DELETE', /^\/products\/\d+\/photo$/], ['POST', /^\/stock$/],
   ['GET', /^\/users$/], ['POST', /^\/users$/], ['PATCH', /^\/users\/\d+$/], ['GET', /^\/applications$/], ['POST', /^\/applications\/\d+$/],
-  ['GET', /^\/merchants$/], ['POST', /^\/merchants\/\d+\/status$/], ['GET', /^\/agencies$/], ['GET', /^\/whoami$/]
+  ['GET', /^\/merchants$/], ['POST', /^\/merchants\/\d+\/status$/], ['GET', /^\/agencies$/], ['PATCH', /^\/agencies\/\d+$/], ['GET', /^\/whoami$/]
 ];
 const isManager = (req) => req.user.role === 'manager';
 r.use((req, _res, next) => {
@@ -68,8 +69,8 @@ r.get('/dashboard', (_req, res) => {
 });
 
 // Valeur du stock : quantité × prix d'achat (ou prix de vente si pas de prix d'achat).
-const stockValue = () => db.prepare(`SELECT COALESCE(SUM(st.qty * CASE WHEN COALESCE(p.purchase_price_fc,0) > 0 THEN p.purchase_price_fc ELSE p.price_fc END),0) n
-  FROM stock st JOIN products p ON p.id = st.product_id WHERE p.active = 1 AND p.is_service = 0 AND st.qty > 0`).get().n;
+const stockValue = () => db.prepare(`SELECT COALESCE(SUM(st.qty * CASE WHEN COALESCE(p.purchase_price_fc,0) > 0 THEN p.purchase_price_fc ELSE COALESCE(ap.price_fc, p.price_fc) END),0) n
+  FROM stock st JOIN products p ON p.id = st.product_id LEFT JOIN agency_prices ap ON ap.agency_id = st.agency_id AND ap.product_id = p.id WHERE p.active = 1 AND p.is_service = 0 AND st.qty > 0`).get().n;
 // Stock bas : quantité <= seuil d'alerte, par agence (agences actives, articles actifs, hors services).
 export const lowStock = () => db.prepare(`SELECT p.id product_id, p.name, p.barcode, p.photo_url, a.id agency_id, a.name agency_name, st.qty, p.min_stock
   FROM stock st JOIN products p ON p.id = st.product_id JOIN agencies a ON a.id = st.agency_id
@@ -282,26 +283,58 @@ r.put('/rates', (req, res) => {
 
 // ----- Agences, points relais, franchises -----
 r.get('/agencies', (req, res) => {
-  if (isManager(req)) return res.json(db.prepare('SELECT id, name, kind, commune, active FROM agencies WHERE id = ?').all(req.user.agency_id)); // la sienne seulement
+  if (isManager(req)) return res.json(db.prepare('SELECT id, name, kind, commune, address, email, phone, active FROM agencies WHERE id = ?').all(req.user.agency_id)); // la sienne seulement
   res.json(db.prepare(`SELECT a.*,
   (SELECT COALESCE(SUM(total_fc),0) FROM sales x WHERE x.agency_id = a.id AND date(x.created_at) = date('now')) sales_today_fc,
   (SELECT COUNT(*) FROM shipments s WHERE s.agency_id = a.id AND s.status = 'disponible_agence') waiting
   FROM agencies a ORDER BY a.name`).all());
 });
+// Coordonnées de l'agence : adresse complète, e-mail, téléphone (vérifiés, vides acceptés).
+function agencyContact(b) {
+  const out = {};
+  if ('address' in b) { const v = String(b.address ?? '').trim(); if (v.length > 200) fail(400, 'Adresse trop longue (200 caractères au plus)'); out.address = v || null; }
+  if ('email' in b) {
+    const v = String(b.email ?? '').trim().toLowerCase();
+    if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) fail(400, 'E-mail de l’agence invalide (ex. agence@exemple.com)');
+    out.email = v.slice(0, 120) || null;
+  }
+  if ('phone' in b) {
+    const v = String(b.phone ?? '').trim();
+    if (v && (!/^[+\d\s().-]{9,20}$/.test(v) || v.replace(/\D/g, '').length < 9)) fail(400, 'Téléphone de l’agence invalide (au moins 9 chiffres)');
+    out.phone = v || null;
+  }
+  return out;
+}
 r.post('/agencies', (req, res) => {
   const b = req.body;
   if (!b.name || !['agence', 'relais', 'franchise'].includes(b.kind)) fail(400, 'Nom et type obligatoires');
+  const c = agencyContact({ address: b.address, email: b.email, phone: b.phone });
   const id = tx(() => {
-    const aid = db.prepare('INSERT INTO agencies (name, kind, commune, address, lat, lng, commission_pct) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(b.name, b.kind, b.commune || null, b.address || null, Number(b.lat) || null, Number(b.lng) || null, Number(b.commission_pct) || 0).lastInsertRowid;
+    const aid = db.prepare('INSERT INTO agencies (name, kind, commune, address, email, phone, lat, lng, commission_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(b.name, b.kind, b.commune || null, c.address, c.email, c.phone, Number(b.lat) || null, Number(b.lng) || null, Number(b.commission_pct) || 0).lastInsertRowid;
     for (const p of db.prepare('SELECT id FROM products WHERE is_service = 0').all()) db.prepare('INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, 0)').run(aid, p.id);
     return aid;
   })();
   res.status(201).json({ id });
 });
 r.patch('/agencies/:id', (req, res) => {
-  const fields = ['name', 'kind', 'commune', 'address', 'lat', 'lng', 'commission_pct', 'active'].filter((k) => k in req.body);
-  for (const k of fields) db.prepare(`UPDATE agencies SET ${k} = ? WHERE id = ?`).run(typeof req.body[k] === 'boolean' ? Number(req.body[k]) : req.body[k], req.params.id);
+  const a = db.prepare('SELECT * FROM agencies WHERE id = ?').get(req.params.id) || fail(404, 'Agence introuvable');
+  const CONTACT = ['address', 'email', 'phone'];
+  // Manager : adresse, e-mail et téléphone de SA propre agence seulement (pas le nom, le type, la commune, la commission).
+  if (isManager(req)) {
+    if (a.id !== req.user.agency_id) fail(403, 'Accès refusé : vous modifiez seulement votre agence');
+    if (Object.keys(req.body).some((k) => !CONTACT.includes(k))) fail(403, 'Accès refusé : vous changez seulement l’adresse, l’e-mail et le téléphone de votre agence');
+  }
+  const c = agencyContact(req.body);
+  const fields = ['name', 'kind', 'commune', 'lat', 'lng', 'commission_pct', 'active'].filter((k) => k in req.body);
+  tx(() => {
+    for (const k of fields) db.prepare(`UPDATE agencies SET ${k} = ? WHERE id = ?`).run(typeof req.body[k] === 'boolean' ? Number(req.body[k]) : req.body[k], a.id);
+    const changed = Object.keys(c).filter((k) => String(c[k] ?? '') !== String(a[k] ?? ''));
+    for (const k of changed) db.prepare(`UPDATE agencies SET ${k} = ? WHERE id = ?`).run(c[k], a.id);
+    const L = { address: 'adresse', email: 'e-mail', phone: 'téléphone' };
+    if (changed.length) log(req.user, 'agence_coordonnees', { entity: 'agency', entity_id: a.id, agency_id: a.id,
+      detail: `${a.name} : ${changed.map((k) => `${L[k]} ${a[k] || '—'} → ${c[k] || '—'}`).join(' · ')}` });
+  })();
   res.json({ ok: true });
 });
 
@@ -317,12 +350,19 @@ const PRODUCT_COLS = 'p.id, p.name, p.category, p.price_fc, p.is_service, p.acti
 r.get('/products', (req, res) => {
   if (isManager(req)) {
     const aid = req.user.agency_id; // le manager voit le catalogue de SON agence et le stock de SON agence
+    // Le manager voit le prix et la remise de SON agence seulement.
     return res.json({
-      products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p WHERE p.agency_id IS NULL OR p.agency_id = ? ORDER BY p.category, p.name`).all(aid),
+      products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p WHERE p.agency_id IS NULL OR p.agency_id = ? ORDER BY p.category, p.name`).all(aid)
+        .map((p) => ({ ...p, ...agencyPrice(p, aid) })),
       stock: db.prepare('SELECT * FROM stock WHERE agency_id = ?').all(aid), agency_id: aid
     });
   }
-  res.json({ products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all(), stock: db.prepare('SELECT * FROM stock').all() });
+  // Propriétaire : tous les prix, agence par agence ; « gap » = le prix ou la remise n'est pas le même partout.
+  const products = db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all().map((p) => {
+    const prices = pricesOf(p);
+    return { ...p, prices, gap: new Set(prices.map((x) => `${x.price_fc}|${x.discount_pct}`)).size > 1 };
+  });
+  res.json({ products, stock: db.prepare('SELECT * FROM stock').all() });
 });
 // Le manager modifie seulement les articles de SON agence (un article commun change le prix de toutes les agences).
 const managerOwns = (req, p) => {
@@ -393,16 +433,41 @@ r.post('/products', (req, res) => {
 });
 r.patch('/products/:id', (req, res) => {
   const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
-  managerOwns(req, p);
   const f = productFields(req.body, true);
+  const PRICE = ['price_fc', 'discount_pct'];
+  // Prix et remise : PAR AGENCE. Le manager → son agence seulement (même pour un article commun).
+  // Le propriétaire → une agence (agency_id) ou, sans agence, toutes les agences d'un coup.
+  const priceKeys = PRICE.filter((k) => k in f);
+  const mgr = isManager(req);
+  const target = mgr ? req.user.agency_id : (req.body.agency_id ? Number(req.body.agency_id) : null);
+  if (mgr && p.agency_id && p.agency_id !== target) fail(403, 'Accès refusé : article d’une autre agence');
+  if (target && !mgr && !db.prepare('SELECT 1 FROM agencies WHERE id = ?').get(target)) fail(400, 'Agence inconnue');
+  if (target && p.agency_id && p.agency_id !== target) fail(400, 'Cet article n’est vendu que dans une autre agence');
+  const others = Object.keys(f).filter((k) => !PRICE.includes(k));
+  if (mgr && !p.agency_id && others.some((k) => k !== 'is_service' && String(f[k] ?? '') !== String(p[k] ?? '')))
+    fail(403, 'Accès refusé : article commun à toutes les agences ; vous changez seulement son prix et sa remise dans votre agence');
   const dup = barcodeTaken(f.barcode, p.id); if (dup) fail(409, `Ce code-barres est déjà utilisé par « ${dup.name} »`);
-  const keys = Object.keys(f).filter((k) => k !== 'is_service' && String(f[k] ?? '') !== String(p[k] ?? ''));
-  if (keys.length) tx(() => {
-    db.prepare(`UPDATE products SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...f, id: p.id });
+  const keys = others.filter((k) => k !== 'is_service' && String(f[k] ?? '') !== String(p[k] ?? ''));
+  const agName = (id) => db.prepare('SELECT name FROM agencies WHERE id = ?').get(id)?.name || `agence ${id}`;
+  let gaps = [];
+  tx(() => {
     const prod = { id: p.id, name: f.name || p.name };
+    if (priceKeys.length) {
+      const vals = Object.fromEntries(priceKeys.map((k) => [k, f[k]]));
+      // Une seule agence visée (manager, ou propriétaire avec agency_id), ou toutes.
+      const list = target ? [target] : pricesOf(p).map((x) => x.agency_id);
+      for (const aid of list) {
+        const { before, after } = setAgencyPrice(p, aid, vals, req.user.id);
+        if (before.price_fc !== after.price_fc) log(req.user, 'prix', { product: prod, entity: 'product', entity_id: p.id, agency_id: aid, detail: `${agName(aid)} : prix de vente ${fcTxt(before.price_fc)} → ${fcTxt(after.price_fc)}` });
+        if (before.discount_pct !== after.discount_pct) log(req.user, 'remise', { product: prod, entity: 'product', entity_id: p.id, agency_id: aid, detail: `${agName(aid)} : remise ${pctTxt(before.discount_pct)} → ${pctTxt(after.discount_pct)}` });
+      }
+      // Prix de base (nouvelles agences) : changé quand tout le monde change, ou pour un article d'une seule agence.
+      if (!target || p.agency_id) db.prepare(`UPDATE products SET ${priceKeys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...vals, id: p.id });
+      gaps = checkPriceGap(p.id); // vérification au moment du changement
+    }
+    if (!keys.length) return;
+    db.prepare(`UPDATE products SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...f, id: p.id });
     const LBL = { name: 'nom', category: 'catégorie', purchase_price_fc: 'prix d’achat', min_stock: 'seuil d’alerte', description: 'description', barcode: 'code-barres', active: 'actif' };
-    if (keys.includes('price_fc')) log(req.user, 'prix', { product: prod, entity: 'product', entity_id: p.id, detail: `Prix de vente : ${fcTxt(p.price_fc)} → ${fcTxt(f.price_fc)}` });
-    if (keys.includes('discount_pct')) log(req.user, 'remise', { product: prod, entity: 'product', entity_id: p.id, detail: `Remise : ${pctTxt(p.discount_pct)} → ${pctTxt(f.discount_pct)}` });
     const other = keys.filter((k) => LBL[k]);
     if (other.length) log(req.user, 'produit_modification', { product: prod, entity: 'product', entity_id: p.id,
       detail: other.map((k) => {
@@ -410,7 +475,7 @@ r.patch('/products/:id', (req, res) => {
         return `${LBL[k]} : ${v(p[k])} → ${v(f[k])}`;
       }).join(' · ') });
   })();
-  res.json({ ok: true });
+  res.json({ ok: true, price_gaps: gaps });
 });
 // Photo : sert à reconnaître l'article dans le stock. Visible seulement par le personnel connecté, JAMAIS publiée en ligne.
 r.post('/products/:id/photo', photoUpload.single('photo'), (req, res) => {

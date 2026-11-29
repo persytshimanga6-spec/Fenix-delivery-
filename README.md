@@ -222,7 +222,9 @@ test/e2e.js          test complet
 ## Rôles en agence et Journal
 
 - **Propriétaire (admin)** : tout. Crée les managers (agence obligatoire), bloque n'importe quel compte, voit le **Journal**.
-- **Manager (gérant d'agence)** : produits et stock de SON agence (y compris la « Remise % » du produit), livreurs (ajout, candidatures), vendeurs de SON agence (créer, bloquer), commerçants (valider), caisse de SON agence. Tout le reste est refusé par le serveur (403). Un article commun à toutes les agences : le manager gère son stock, mais seul le propriétaire change son prix.
+- **Manager (gérant d'agence)** : produits, stock, prix et remise de SON agence, livreurs (ajout, candidatures), vendeurs de SON agence (créer, bloquer), commerçants (valider), caisse de SON agence, adresse / e-mail / téléphone de SON agence (« Mon agence »), chat avec le propriétaire. Tout le reste est refusé par le serveur (403).
+- **Prix par agence** (`agency_prices`) : chaque agence a son prix et sa remise ; un produit créé par le propriétaire démarre au même prix partout. Au moment d'un changement, si le prix ou la remise n'est pas le même partout : notification au propriétaire (page Notifications) avec le nom du manager et les coordonnées de l'agence, ex. « Prix différent : Eau — agence (Jean) 1 100 FC au lieu de 1 200 FC · Agence : adresse · e-mail · téléphone », et message automatique au manager (chat + alerte en haut de son back office). Prix aligné → l'alerte disparaît.
+- **Messages** : une conversation par manager avec le propriétaire, messages non lus marqués ; le vendeur n'a pas de chat.
 - **Vendeur (agent)** : vente au comptoir seulement.
 - **Remise par produit** : réglée dans la fiche produit (ex. 0,5 %), appliquée toute seule à la caisse ; une autre remise envoyée par la caisse est refusée.
 - **« Mode administrateur »** depuis un compte manager ou vendeur : il faut le téléphone + le mot de passe du propriétaire (+ le PIN). Le PIN seul ne suffit jamais.

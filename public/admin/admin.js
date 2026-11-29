@@ -20,7 +20,7 @@ const KIND = { salarie: 'Salarié', independant: 'Indépendant' };
 // Qui est connecté : le propriétaire (admin) voit tout ; le manager (gérant d'agence) voit seulement son côté.
 let ME = { role: 'admin' };
 const isMgr = () => ME.role === 'manager';
-const MANAGER_PAGES = ['articles', 'equipe', 'commercants', 'administrative'];
+const MANAGER_PAGES = ['monagence', 'articles', 'equipe', 'commercants', 'messages', 'administrative'];
 const ROLE_FR = { admin: 'Propriétaire', manager: 'Manager', agent: 'Vendeur (agent)', livreur: 'Livreur', commercant: 'Commerçant' };
 const pctFr = (n) => `${String(Number(n || 0)).replace('.', ',')} %`;
 
@@ -58,7 +58,9 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
   const p = product || {};
   const cats = [...new Set([...CATS, ...products.map((x) => x.category)])];
   let photoFile = null, removePhoto = false;
-  open(`<form id="pf" class="stack">
+  const priceOnly = isMgr() && product && !p.agency_id; // article commun : le manager change seulement le prix et la remise de SON agence
+  open(`<form id="pf" class="stack" ${priceOnly ? 'data-price-only' : ''}>
+    ${priceOnly ? '<p class="pos-banner" style="margin:0">Article commun à toutes les agences : vous changez seulement le prix et la remise de votre agence.</p>' : ''}
     <h2 style="margin:0">${product ? 'Modifier le produit' : 'Ajouter un produit'}</h2>
     <label class="photo-pick" id="pfPick">
       <span id="pfPrev">${p.photo_url ? `<img src="/product-photos/${encodeURIComponent(p.photo_url)}" alt="Photo du produit">` : '<span style="font-size:30px" aria-hidden="true">📷</span>'}</span>
@@ -135,6 +137,10 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
   $('#pfCode').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); captured($('#pfCode').value); } };
   $('#pfName').oninput = () => note('');
   if (barcode) captured(barcode);
+  if (priceOnly) {
+    $$('#pf input, #pf textarea, #pf button').forEach((el) => { if (!['price_fc', 'discount_pct'].includes(el.name) && !el.classList.contains('primary')) el.disabled = true; });
+    $('#pfPick').style.pointerEvents = 'none';
+  }
   $('#pf').onsubmit = run(async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -142,6 +148,11 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
       min_stock: Number(f.min_stock || 0), description: f.description, barcode: f.barcode || null,
       discount_pct: Number(String(f.discount_pct || '0').replace(',', '.')) };
     let id = p.id;
+    if (priceOnly) {
+      const r = await api(`/api/admin/products/${id}`, { method: 'PATCH', body: { price_fc: body.price_fc, discount_pct: body.discount_pct } });
+      dlg.close(); toast(r.price_gaps?.length ? 'Prix enregistré pour votre agence — il n’est pas le même que dans les autres agences' : 'Prix enregistré pour votre agence');
+      refreshBadges(); return pages.articles();
+    }
     if (product) await api(`/api/admin/products/${id}`, { method: 'PATCH', body });
     else id = (await api('/api/admin/products', { method: 'POST', body: { ...body, is_service: !!f.is_service, initial_qty: Number(f.initial_qty || 0), agency_id: f.agency_id ? Number(f.agency_id) : undefined } })).id;
     if (photoFile) { const fd = new FormData(); fd.append('photo', photoFile); await api(`/api/admin/products/${id}/photo`, { method: 'POST', form: fd }); }
@@ -325,6 +336,44 @@ const pages = {
     });
   },
 
+  // ---------------- Mon agence (manager) : coordonnées de SON agence ----------------
+  async monagence() {
+    const [a] = await api('/api/admin/agencies');
+    view.innerHTML = `<div class="stack"><h1>Mon agence</h1><div class="card stack" id="myAgency">
+      <h2 style="margin:0">${esc(a.name)}</h2><div class="small muted">${AGENCY_KIND[a.kind] || ''}${a.commune ? ` · ${esc(a.commune)}` : ''}</div>
+      <div id="myContact">${agencyContactHtml(a)}</div>
+      <button type="button" class="primary" data-agedit="${a.id}" style="align-self:flex-start">Modifier l’adresse, l’e-mail et le téléphone</button></div></div>`;
+    view.onclick = run(async (e) => { if (e.target.closest('[data-agedit]')) agencyForm(a, () => pages.monagence()); });
+  },
+
+  // ---------------- Messages : propriétaire ↔ manager ----------------
+  async messages(managerId) {
+    const threads = await api('/api/messages/threads');
+    const id = Number(managerId) || (isMgr() ? ME.id : threads[0]?.id);
+    const t = id ? await api(`/api/messages/${id}`) : null;
+    const ts = (s) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    view.innerHTML = `<div class="stack"><h1>Messages</h1><div class="grid2" style="align-items:start;grid-template-columns:${isMgr() ? '1fr' : 'minmax(200px,280px) 1fr'}">
+      ${isMgr() ? '' : `<div class="card stack" style="gap:4px" id="threads"><h2 style="margin:0 0 6px">Managers</h2>${threads.map((m) => `<button type="button" data-thread="${m.id}" ${m.id === id ? 'aria-current="page"' : ''} style="justify-content:space-between;width:100%">
+        <span style="text-align:left">${esc(m.name)}<div class="tiny muted">${esc(m.agency_name || '')}</div></span>${m.unread ? `<span class="badge b-warn">${m.unread}</span>` : ''}</button>`).join('') || '<p class="muted small">Aucun manager. Ajoutez-en un dans « Livreurs et équipe ».</p>'}</div>`}
+      ${t ? `<div class="card stack"><h2 style="margin:0">${isMgr() ? 'Conversation avec le propriétaire' : `Conversation avec ${esc(t.manager.name)}`}</h2>
+        <div id="msgList" class="stack" style="gap:8px;max-height:60vh;overflow:auto">${t.messages.map((m) => {
+          const mine = isMgr() ? m.from_role === 'manager' : m.from_role === 'admin';
+          return `<div class="msg ${mine ? 'mine' : ''}" data-msg style="align-self:${mine ? 'flex-end' : 'flex-start'};max-width:80%;padding:10px 12px;border-radius:12px;background:${mine ? 'var(--orange-soft)' : '#241A10'};border:1px solid ${m.auto ? 'var(--orange)' : '#3A2C1E'}">
+            <div class="tiny muted">${esc(m.auto ? 'Message automatique' : m.from_name || '')} · ${ts(m.created_at)}</div><div style="white-space:pre-wrap">${esc(m.body)}</div></div>`;
+        }).join('') || '<p class="muted small">Pas encore de message.</p>'}</div>
+        <form id="msgF" class="row" style="flex-wrap:nowrap"><input name="body" id="msgIn" maxlength="2000" placeholder="${isMgr() ? 'Écrire au propriétaire…' : 'Écrire au manager…'}" autocomplete="off" style="flex:1" required><button class="primary">Envoyer</button></form></div>`
+        : '<div class="card muted">Choisissez une conversation.</div>'}
+    </div></div>`;
+    const list = $('#msgList'); if (list) list.scrollTop = list.scrollHeight;
+    if (t) $('#msgF').onsubmit = run(async (e) => {
+      e.preventDefault();
+      await api(`/api/messages/${id}`, { method: 'POST', body: { body: $('#msgIn').value } });
+      await pages.messages(id);
+    });
+    view.onclick = run(async (e) => { const b = e.target.closest('[data-thread]'); if (b) await pages.messages(b.dataset.thread); });
+    refreshBadges();
+  },
+
   // ---------------- Administrative (manager : refusé par le serveur) ----------------
   async administrative() {
     let msg = '';
@@ -442,15 +491,17 @@ const pages = {
         <label class="f">Nom<input name="name" required></label>
         <label class="f">Type<select name="kind"><option value="agence">Agence</option><option value="relais">Point relais</option><option value="franchise">Franchise</option></select></label>
         <label class="f">Commune<select name="commune" id="agCommune"></select></label>
-        <label class="f">Adresse / repère<input name="address"></label>
+        <label class="f">Adresse complète<input name="address" maxlength="200" placeholder="N°, avenue, quartier, commune"></label>
+        <label class="f">E-mail<input name="email" type="email" maxlength="120"></label>
+        <label class="f">Téléphone<input name="phone" type="tel" maxlength="20"></label>
         <label class="f">Commission (%)<input name="commission_pct" type="number" min="0" max="100" step="0.5" value="0"></label>
         <label class="f">Latitude<input name="lat" type="number" step="any"></label><label class="f">Longitude<input name="lng" type="number" step="any"></label>
         <button class="primary">Ajouter</button>
       </form>
-      <div class="card scroll"><table><thead><tr><th>Nom</th><th>Type</th><th>Commune</th><th>Commission</th><th>Colis à retirer</th><th>Ventes du jour</th><th></th></tr></thead><tbody>
-      ${ags.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="tiny muted">${esc(a.address || '')}</div></td><td>${AGENCY_KIND[a.kind]}</td><td>${esc(a.commune || '')}</td>
+      <div class="card scroll"><table id="agTable"><thead><tr><th>Nom</th><th>Coordonnées</th><th>Type</th><th>Commune</th><th>Commission</th><th>Colis à retirer</th><th>Ventes du jour</th><th></th></tr></thead><tbody>
+      ${ags.map((a) => `<tr data-ag="${a.id}"><td><strong>${esc(a.name)}</strong></td><td class="small">${agencyContactHtml(a)}</td><td>${AGENCY_KIND[a.kind]}</td><td>${esc(a.commune || '')}</td>
         <td>${a.commission_pct} %</td><td>${a.waiting}</td><td>${fc(a.sales_today_fc)}</td>
-        <td class="row" style="gap:6px"><a class="btn" href="/agence/?agency_id=${a.id}">Caisse</a><button data-active="${a.id}" data-v="${a.active ? 0 : 1}">${a.active ? 'Fermer' : 'Rouvrir'}</button></td></tr>`).join('')}
+        <td class="row" style="gap:6px"><a class="btn" href="/agence/?agency_id=${a.id}">Caisse</a><button data-agedit="${a.id}">Modifier</button><button data-active="${a.id}" data-v="${a.active ? 0 : 1}">${a.active ? 'Fermer' : 'Rouvrir'}</button></td></tr>`).join('')}
       </tbody></table></div></div>`;
     fillCommunes($('#agCommune'), cfg.communes);
     $('#add').onsubmit = run(async (e) => {
@@ -459,6 +510,8 @@ const pages = {
       toast('Agence ajoutée'); pages.agences();
     });
     view.onclick = run(async (e) => {
+      const ed = e.target.closest('[data-agedit]');
+      if (ed) return agencyForm(ags.find((a) => a.id === Number(ed.dataset.agedit)), () => pages.agences());
       const b = e.target.closest('[data-active]'); if (!b) return;
       await api(`/api/admin/agencies/${b.dataset.active}`, { method: 'PATCH', body: { active: b.dataset.v === '1' } }); pages.agences();
     });
@@ -481,13 +534,28 @@ const pages = {
         <div class="pills" id="pFilter"></div>
         <div id="pList" class="stack" style="gap:0"></div>
       </div>
-      <div class="card scroll"><h2>Stock par agence</h2><p class="small muted" style="margin:0 0 8px">Réception de marchandise (+) ou correction (−), prix de vente, retirer un article.</p>
-      <table><thead><tr><th>Article</th><th>Catégorie</th><th>Prix</th><th>Remise</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
-      ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}</td><td>${esc(p.category)}</td>
-        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px" aria-label="Prix de ${esc(p.name)}" ${isMgr() && !p.agency_id ? 'disabled title="Article commun : prix réglé par le propriétaire"' : ''}></td>
+      <div class="card scroll"><h2>Stock et prix par agence</h2><p class="small muted" style="margin:0 0 8px">${isMgr()
+        ? 'Prix et remise de VOTRE agence. Réception de marchandise (+) ou correction (−).'
+        : 'Chaque agence a son prix. « Prix toutes agences » change le prix partout ; le champ d’une agence change seulement cette agence. Un prix différent des autres agences est surligné.'}</p>
+      <table id="stockTable"><thead><tr><th>Article</th><th>Catégorie</th><th>${isMgr() ? 'Prix (mon agence)' : 'Prix toutes agences'}</th><th>Remise</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
+      ${products.map((p) => {
+        // Prix de référence = celui de la majorité des agences ; les autres sont surlignés.
+        const pr = p.prices || [];
+        const k = (x) => `${x.price_fc}|${x.discount_pct}`;
+        const n = new Map(); pr.forEach((x) => n.set(k(x), (n.get(k(x)) || 0) + 1));
+        const max = Math.max(0, ...n.values()), base = `${p.price_fc}|${p.discount_pct}`;
+        const ref = n.get(base) === max ? base : [...n].find(([, c]) => c === max)?.[0];
+        const cell = (a) => pr.find((x) => x.agency_id === a.id);
+        return `<tr class="${p.active ? '' : 'muted'}" data-row="${p.id}"><td>${esc(p.name)}${p.gap ? ' <span class="badge b-warn" data-gap>Prix différent</span>' : ''}${p.agency_id && !isMgr() ? '<div class="tiny muted">article d’une seule agence</div>' : ''}</td><td>${esc(p.category)}</td>
+        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px" aria-label="Prix de ${esc(p.name)}"></td>
         <td class="mono small">${p.discount_pct ? pctFr(p.discount_pct) : '—'}</td>
-        ${ags.map((a) => `<td>${p.is_service ? '<span class="tiny muted">service</span>' : `${qty(a.id, p.id)} <button data-stock="${a.id}:${p.id}" style="height:32px;padding:0 10px">+/−</button>`}</td>`).join('')}
-        <td>${isMgr() && !p.agency_id ? '<span class="tiny muted">commun</span>' : `<button data-prod="${p.id}" data-v="${p.active ? 0 : 1}">${p.active ? 'Retirer' : 'Remettre'}</button>`}</td></tr>`).join('')}
+        ${ags.map((a) => {
+          const c = !isMgr() && cell(a);
+          const off = c && k(c) !== ref;
+          return `<td${off ? ' class="price-off" style="background:rgba(240,144,90,.16);outline:1px solid var(--orange)"' : ''}>${p.is_service ? '<span class="tiny muted">service</span>' : `${qty(a.id, p.id)} <button data-stock="${a.id}:${p.id}" style="height:32px;padding:0 10px">+/−</button>`}
+            ${c ? `<div class="row" style="gap:4px;margin-top:4px;flex-wrap:nowrap"><input type="number" value="${c.price_fc}" data-aprice="${a.id}:${p.id}" style="width:96px;height:32px" aria-label="Prix de ${esc(p.name)} à ${esc(a.name)}">${c.discount_pct ? `<span class="tiny mono">−${pctFr(c.discount_pct)}</span>` : ''}</div>` : ''}</td>`;
+        }).join('')}
+        <td>${isMgr() && !p.agency_id ? '<span class="tiny muted">commun</span>' : `<button data-prod="${p.id}" data-v="${p.active ? 0 : 1}">${p.active ? 'Retirer' : 'Remettre'}</button>`}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
     const BADGE = { ok: '<span class="badge b-ok">En stock</span>', bas: '<span class="badge b-warn">Stock bas</span>', rupture: '<span class="badge b-bad">Rupture</span>', service: '<span class="badge">Service</span>' };
     const renderList = () => {
@@ -512,16 +580,21 @@ const pages = {
     renderList();
     if (openNewProduct) { openNewProduct = false; productForm({ ags: active, products }); }
     view.onchange = run(async (e) => {
+      const ap = e.target.closest('[data-aprice]');
+      if (ap) {
+        const [a, p] = ap.dataset.aprice.split(':').map(Number);
+        const r = await api(`/api/admin/products/${p}`, { method: 'PATCH', body: { price_fc: Number(ap.value), agency_id: a } });
+        toast(r.price_gaps?.length ? 'Prix changé pour cette agence — différent des autres agences' : 'Prix changé pour cette agence');
+        refreshBadges(); return pages.articles();
+      }
       const i = e.target.closest('[data-price]'); if (!i) return;
-      await api(`/api/admin/products/${i.dataset.price}`, { method: 'PATCH', body: { price_fc: Number(i.value) } }); toast('Prix mis à jour');
+      const r = await api(`/api/admin/products/${i.dataset.price}`, { method: 'PATCH', body: { price_fc: Number(i.value) } });
+      toast(isMgr() ? (r.price_gaps?.length ? 'Prix changé pour votre agence — différent des autres agences' : 'Prix changé pour votre agence') : 'Prix changé dans toutes les agences');
+      refreshBadges(); return pages.articles();
     });
     view.onclick = run(async (e) => {
       const ed = e.target.closest('[data-edit]');
-      if (ed) {
-        const pr = products.find((p) => p.id === Number(ed.dataset.edit));
-        if (isMgr() && !pr.agency_id) return toast('Article commun à toutes les agences : seul le propriétaire le modifie. Vous gérez son stock dans « Stock par agence ».');
-        return productForm({ product: pr, ags: active, products });
-      }
+      if (ed) return productForm({ product: products.find((p) => p.id === Number(ed.dataset.edit)), ags: active, products });
       const s = e.target.closest('[data-stock]');
       if (s) {
         const [a, p] = s.dataset.stock.split(':').map(Number);
@@ -742,9 +815,12 @@ const pages = {
     });
   },
   async sms() {
-    const rows = await api('/api/admin/notifications');
+    const [rows, alerts] = await Promise.all([api('/api/admin/notifications'), api('/api/messages/alerts')]);
     const st = { envoye: 'Envoyé', enregistre: 'Enregistré', envoi: 'En cours', echec: 'Échec' };
-    view.innerHTML = `<div class="stack"><h1>Notifications</h1><p class="muted" style="margin:0">SMS et e-mails envoyés automatiquement aux clients et aux vendeurs. « Enregistré » : aucun fournisseur SMS ou e-mail n'est encore branché (voir le guide d'installation).</p>
+    view.innerHTML = `<div class="stack"><h1>Notifications</h1>
+      <div class="card stack" id="priceAlerts"><h2 style="margin:0">Prix différents entre agences (${alerts.length})</h2>
+        ${alerts.length ? `<table><tbody>${alerts.map((a) => `<tr><td class="small mono">${when(a.created_at)}</td><td><strong>${esc(a.message)}</strong></td></tr>`).join('')}</tbody></table>`
+          : '<p class="muted small" style="margin:0">Aucun écart : chaque produit a le même prix et la même remise dans toutes les agences.</p>'}</div><p class="muted" style="margin:0">SMS et e-mails envoyés automatiquement aux clients et aux vendeurs. « Enregistré » : aucun fournisseur SMS ou e-mail n'est encore branché (voir le guide d'installation).</p>
       <div class="card scroll"><table><thead><tr><th>Date</th><th>Canal</th><th>Pour</th><th>Colis</th><th>Message</th><th>État</th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="small">${when(r.created_at)}</td><td>${r.channel === 'email' ? 'E-mail' : 'SMS'}</td>
         <td>${r.audience === 'client' ? 'Client' : r.audience === 'vendeur' ? 'Vendeur' : '—'}<div class="tiny muted">${esc(r.to_addr)}</div></td>
@@ -783,8 +859,43 @@ $('#dlgBody').addEventListener('click', run(async (e) => {
   if (m && confirm('Confirmer ?')) { await api(`/api/admin/shipments/${m.dataset.move}/status`, { method: 'POST', body: { status: m.dataset.to } }); dlg.close(); toast('Statut changé'); go('colis'); }
 }));
 
+// Coordonnées d'une agence (affichage) et fiche de modification.
+function agencyContactHtml(a) {
+  const rows = [['Adresse', a.address], ['E-mail', a.email], ['Téléphone', a.phone]];
+  return rows.map(([l, v]) => `<div data-contact="${l}"><span class="tiny muted">${l} :</span> ${v ? esc(v) : '<span class="muted">—</span>'}</div>`).join('');
+}
+function agencyForm(a, done) {
+  const owner = !isMgr();
+  open(`<form id="agF" class="stack"><h2 style="margin:0">${esc(a.name)} — coordonnées</h2>
+    ${owner ? `<label class="f">Nom<input name="name" required value="${esc(a.name)}"></label>
+      <label class="f">Commission (%)<input name="commission_pct" type="number" min="0" max="100" step="0.5" value="${esc(a.commission_pct ?? 0)}"></label>` : ''}
+    <label class="f">Adresse complète<input name="address" maxlength="200" value="${esc(a.address || '')}" placeholder="N°, avenue, quartier, commune"></label>
+    <label class="f">E-mail<input name="email" type="email" maxlength="120" value="${esc(a.email || '')}"></label>
+    <label class="f">Téléphone<input name="phone" type="tel" maxlength="20" value="${esc(a.phone || '')}"></label>
+    <button class="primary">Enregistrer</button></form>`);
+  $('#agF').onsubmit = run(async (e) => {
+    e.preventDefault();
+    await api(`/api/admin/agencies/${a.id}`, { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) });
+    dlg.close(); toast('Coordonnées de l’agence enregistrées'); done();
+  });
+}
+
+// Badges (messages non lus, alertes de prix) et alertes du manager en haut de page.
+async function refreshBadges() {
+  try {
+    const u = await api('/api/messages/unread');
+    $('#msgBadge').textContent = u.unread; $('#msgBadge').classList.toggle('hidden', !u.unread);
+    $('#alertBadge').textContent = u.alerts; $('#alertBadge').classList.toggle('hidden', isMgr() || !u.alerts);
+    if (isMgr()) {
+      const al = u.alerts ? await api('/api/messages/alerts') : [];
+      $('#topAlerts').innerHTML = al.map((a) => `<div class="pos-banner warn" role="alert" data-price-alert>⚠ ${esc(a.message)}</div>`).join('');
+    }
+  } catch { /* hors ligne : on réessaie plus tard */ }
+}
+setInterval(() => { if (!document.hidden && !$('#app').classList.contains('hidden')) refreshBadges(); }, 30000);
+
 const go = run(async (name) => {
-  if (!pages[name]) name = isMgr() ? 'articles' : 'dashboard';
+  if (!pages[name]) name = isMgr() ? 'monagence' : 'dashboard';
   if (isMgr() && !MANAGER_PAGES.includes(name)) name = 'administrative';
   $$('.sidebar [data-go]').forEach((b) => (b.dataset.go === name ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   view.onclick = null; view.onchange = null;
@@ -822,9 +933,11 @@ requireLogin(['admin', 'manager'], (u) => {
     $('[data-go="equipe"]').textContent = 'Livreurs et vendeurs'; $('[data-go="articles"]').textContent = 'Produits et stock';
     $('#openPos').textContent = 'Caisse d’agence';
     $('#who').textContent = `Manager · ${u.name}`;
-    return go(location.hash.slice(1) || 'articles');
+    refreshBadges();
+    return go(location.hash.slice(1) || 'monagence');
   }
-  $('[data-go="administrative"]').classList.add('hidden');
+  $('[data-go="administrative"]').classList.add('hidden'); $('[data-go="monagence"]').classList.add('hidden');
   $('#who').textContent = `Propriétaire · ${u.name}`;
+  refreshBadges();
   refreshSeller().catch(() => {}); go(location.hash.slice(1) || 'dashboard');
 });

@@ -8,7 +8,7 @@ export const ACTIONS = {
   produit_creation: 'Produit : création', produit_modification: 'Produit : modification', prix: 'Changement de prix', remise: 'Changement de remise',
   compte_creation: 'Compte : création', compte_blocage: 'Compte : blocage', compte_deblocage: 'Compte : déblocage', compte_mot_de_passe: 'Compte : mot de passe',
   connexion: 'Connexion', connexion_proprietaire: 'Retour au mode administrateur', cloture_caisse: 'Clôture de caisse',
-  commercant_statut: 'Commerçant : statut', candidature_livreur: 'Candidature livreur'
+  commercant_statut: 'Commerçant : statut', candidature_livreur: 'Candidature livreur', agence_coordonnees: 'Agence : coordonnées'
 };
 const fcTxt = (n) => `${Number(n || 0).toLocaleString('fr-FR')} FC`;
 export { fcTxt, receiptNo };

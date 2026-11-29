@@ -20,6 +20,7 @@ import { heatmap, clientQuote } from './pricing.js';
 import driverRoutes from './routes/driver.js';
 import adminRoutes from './routes/admin.js';
 import agencyRoutes from './routes/agency.js';
+import messageRoutes from './routes/messages.js';
 import { log as journal } from './journal.js';
 import bcrypt from 'bcryptjs';
 
@@ -317,6 +318,7 @@ app.use('/product-photos', need('admin', 'manager', 'agent'), express.static(pat
 api.use('/driver', need('livreur'), driverRoutes);
 api.use('/admin', need('admin', 'manager'), adminRoutes); // le manager est limité à une liste de routes (voir routes/admin.js)
 api.use('/agency', need('agent', 'manager', 'admin'), agencyRoutes);
+api.use('/messages', need('admin', 'manager'), messageRoutes); // chat propriétaire ↔ manager (le vendeur n'y a pas accès)
 
 api.use((_req, _res, next) => next(new HttpError(404, 'Introuvable')));
 // eslint-disable-next-line no-unused-vars

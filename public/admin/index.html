@@ -19,6 +19,7 @@
   <nav class="sidebar stack noprint" style="gap:4px" aria-label="Menu">
     <span class="brand" data-company>Fenix Delivery</span>
     <span class="tiny muted mono" id="who" style="margin:0 10px 6px"></span>
+    <button data-go="monagence">Mon agence</button>
     <button data-go="dashboard">Tableau de bord</button>
     <button data-go="colis">Colis</button>
     <button data-go="paiements">Paiements à confirmer</button>
@@ -32,7 +33,8 @@
     <button data-go="ventes">Historique des ventes</button>
     <button data-go="rapports">Rapports caisse</button>
     <button data-go="tarifs">Tarifs et réglages</button>
-    <button data-go="sms">Notifications</button>
+    <button data-go="sms">Notifications <span class="badge hidden" id="alertBadge"></span></button>
+    <button data-go="messages">Messages <span class="badge hidden" id="msgBadge"></span></button>
     <button data-go="journal">Journal</button>
     <button data-go="compte">Mon compte</button>
     <button data-go="administrative">Administrative</button>
@@ -41,7 +43,7 @@
     <p id="sellerHelp" class="tiny muted hidden" style="margin:0 10px">Définissez d'abord un code PIN (Tarifs et réglages).</p>
     <button id="out">Déconnexion</button>
   </nav>
-  <main class="main" id="view"></main>
+  <main class="main"><div id="topAlerts" class="stack" style="gap:8px;margin-bottom:12px"></div><div id="view"></div></main>
 </div>
 
 <dialog id="dlg"><div class="card stack" id="dlgBody"></div></dialog>

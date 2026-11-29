@@ -283,3 +283,20 @@ CREATE INDEX IF NOT EXISTS idx_journal_product ON journal(product_id);
 CREATE TRIGGER IF NOT EXISTS journal_no_update BEFORE UPDATE ON journal BEGIN SELECT RAISE(ABORT, 'Journal : modification interdite'); END;
 CREATE TRIGGER IF NOT EXISTS journal_no_delete BEFORE DELETE ON journal BEGIN SELECT RAISE(ABORT, 'Journal : suppression interdite'); END;
 `);
+// ----- Prix et remise PAR AGENCE (pas de ligne = prix de base du produit) -----
+db.exec(`CREATE TABLE IF NOT EXISTS agency_prices (
+  agency_id INTEGER NOT NULL REFERENCES agencies(id), product_id INTEGER NOT NULL REFERENCES products(id),
+  price_fc INTEGER NOT NULL, discount_pct REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by INTEGER,
+  PRIMARY KEY (agency_id, product_id));
+CREATE TABLE IF NOT EXISTS price_alerts (id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, agency_id INTEGER NOT NULL,
+  message TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, resolved_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_price_alerts_open ON price_alerts(product_id, agency_id) WHERE resolved_at IS NULL;
+-- Messages entre le propriétaire et chaque manager (une conversation par manager)
+CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, manager_id INTEGER NOT NULL REFERENCES users(id),
+  from_user_id INTEGER, from_role TEXT NOT NULL, from_name TEXT, body TEXT NOT NULL, auto INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, read_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(manager_id, id);`);
+// ----- Coordonnées complètes de l'agence (adresse déjà présente) -----
+addColumn('agencies', 'email', 'TEXT');
+addColumn('agencies', 'phone', 'TEXT');

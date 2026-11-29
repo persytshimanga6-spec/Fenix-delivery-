@@ -39,7 +39,14 @@ try {
   // Le propriétaire prépare : PIN, agence « fenix mot ngafula », manager Jean.
   await login('0800000000', 'admin123');
   assert.equal((await req('PUT', '/api/admin/seller-pin', { pin: '2468' })).status, 200);
-  const ag = (await req('POST', '/api/admin/agencies', { name: 'fenix mot ngafula', kind: 'agence' })).data.id;
+  const ag = (await req('POST', '/api/admin/agencies', { name: 'fenix mot ngafula', kind: 'agence', address: 'Av. de l’Université 45, Mont-Ngafula', email: 'ngafula@fenix.cd', phone: '+243 812 345 678' })).data.id;
+  await check('propriétaire : coordonnées de l’agence affichées sur la page Agences (adresse, e-mail, téléphone)', async () => {
+    await page.click('[data-go=agences]'); await page.waitForSelector('#agTable');
+    for (const n of ['address', 'email', 'phone']) assert.equal(await page.locator(`#add [name=${n}]`).count(), 1, n);
+    const row = nb(await page.locator(`#agTable tr[data-ag="${ag}"]`).textContent());
+    for (const t of ['Adresse : Av. de l’Université 45, Mont-Ngafula', 'E-mail : ngafula@fenix.cd', 'Téléphone : +243 812 345 678']) assert.ok(row.includes(t), t);
+    seen.push(`page Agences (propriétaire) : « ${row.slice(0, 140)} »`);
+  });
   await check('propriétaire : « Manager » dans « Ajouter un membre », bouton Journal dans le menu', async () => {
     await page.click('[data-go=equipe]'); await page.waitForSelector('#addRole');
     const roles = await page.$$eval('#addRole option', (os) => os.map((o) => o.textContent));
@@ -53,14 +60,24 @@ try {
   });
   await page.evaluate(() => fetch('/api/logout', { method: 'POST' }));
 
-  await check('manager : menu limité (Produits et stock, Livreurs et vendeurs, Commerçants, Administrative, Caisse d’agence)', async () => {
+  await check('manager : menu limité (Produits et stock, Livreurs et vendeurs, Commerçants, Messages, Administrative, Caisse d’agence)', async () => {
     await login('0840000001', 'jean1234');
-    await page.waitForSelector('#pList');
-    const visible = await page.$$eval('.sidebar button:not(.hidden), .sidebar a:not(.hidden)', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
+    await page.waitForSelector('#myAgency');
+    const visible = await page.$$eval('.sidebar button:not(.hidden), .sidebar a:not(.hidden)', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.innerText.trim()));
     seen.push(`menu du manager : ${visible.join(' · ')}`);
-    assert.deepEqual(visible, ['Livreurs et vendeurs', 'Commerçants', 'Produits et stock', 'Administrative', 'Caisse d’agence', 'Déconnexion']);
+    assert.deepEqual(visible, ['Mon agence', 'Livreurs et vendeurs', 'Commerçants', 'Produits et stock', 'Messages', 'Administrative', 'Caisse d’agence', 'Déconnexion']);
     assert.match(await page.textContent('#who'), /Manager · Jean/);
     await shot('mgr-1-menu');
+  });
+  await check('manager : « Mon agence » affiche ses coordonnées ; il met à jour l’adresse → accepté', async () => {
+    assert.match(nb(await page.textContent('#myContact')), /E-mail : ngafula@fenix\.cd/);
+    await page.click('#myAgency [data-agedit]'); await page.waitForSelector('#agF');
+    assert.equal(await page.locator('#agF [name=name]').count(), 0, 'pas de nom pour le manager');
+    await page.fill('#agF [name=address]', 'Av. Kimwenza 12, Q. Kindele, Mont-Ngafula'); await page.click('#agF button.primary');
+    await page.waitForSelector('text=Coordonnées de l’agence enregistrées');
+    await page.waitForFunction(() => document.querySelector('#myContact').textContent.includes('Kimwenza 12'));
+    seen.push(`Mon agence (Jean) : « ${nb(await page.textContent('#myContact'))} »`);
+    await shot('mgr-7-mon-agence');
   });
   await check('manager : « Administrative » visible, l’ouvrir → « Accès refusé (403) » ; #tarifs dans l’adresse → refusé aussi', async () => {
     await page.click('[data-go=administrative]'); await page.waitForSelector('#adm403');
@@ -101,6 +118,26 @@ try {
     seen.push(`caisse : sous-total 10 000 FC, remise − 50 FC, total 9 950 FC ; reçu « Remise 0,5 % »`);
     await page.click('#recuNew');
   });
+  await page.goto(`${base}/admin/#articles`); await page.waitForSelector('#app:not(.hidden)');
+  await check('manager : change le prix de « Carton moyen » (article commun) dans SON agence → alerte en haut + message automatique', async () => {
+    await page.click('[data-go=articles]'); await page.waitForSelector('#stockTable');
+    const row = page.locator('#stockTable tr', { hasText: 'Carton moyen' });
+    const inp = row.locator('[data-price]');
+    assert.equal(await inp.inputValue(), '2500');
+    await inp.fill('2700'); await inp.press('Tab');
+    await page.waitForSelector('[data-price-alert]');
+    const al = nb(await page.textContent('#topAlerts'));
+    assert.match(al, /Prix différent : Carton moyen — fenix mot ngafula \(Jean\) 2 700 FC au lieu de 2 500 FC · Agence : Av\. Kimwenza 12, Q\. Kindele, Mont-Ngafula · ngafula@fenix\.cd · \+243 812 345 678/);
+    seen.push(`alerte dans le back office de Jean : « ${al} »`);
+    await page.waitForFunction(() => document.querySelector('#msgBadge').textContent === '1');
+    await page.click('[data-go=messages]'); await page.waitForSelector('#msgList [data-msg]');
+    assert.match(nb(await page.textContent('#msgList')), /Message automatique.*Prix différent : Carton moyen/);
+    await page.fill('#msgIn', 'Prix du carton moyen changé après la réunion.'); await page.click('#msgF button');
+    await page.waitForSelector('text=Prix du carton moyen changé après la réunion.');
+    await shot('mgr-5-chat-manager');
+    await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#catalog .prod');
+    assert.match(nb(await page.locator('#catalog .prod', { hasText: 'Carton moyen' }).textContent()), /2 700 FC/);
+  });
   await check('caisse (manager) : « Mode administrateur » visible, clic → « Accès réservé au propriétaire », PIN seul refusé', async () => {
     assert.ok(await page.locator('#adminMode').isVisible());
     await page.click('#adminMode'); await page.waitForSelector('#ownerDlg[open]');
@@ -120,6 +157,31 @@ try {
     await page.waitForFunction(() => /Propriétaire/.test(document.querySelector('#who').textContent));
     assert.ok(await page.locator('[data-go=tarifs]').isVisible()); assert.ok(await page.locator('[data-go=journal]').isVisible());
     seen.push(`après le retour : ${nb(await page.textContent('#who'))}`);
+  });
+  await check('propriétaire : prix par agence, écart surligné, notification, conversation avec Jean', async () => {
+    await page.click('[data-go=articles]'); await page.waitForSelector('#stockTable');
+    const row = page.locator('#stockTable tr', { hasText: 'Carton moyen' });
+    assert.ok(await row.locator('[data-gap]').isVisible(), 'badge « Prix différent »');
+    const off = row.locator('td.price-off');
+    assert.equal(await off.count(), 1); assert.equal(await off.locator('[data-aprice]').inputValue(), '2700');
+    seen.push(`propriétaire, ligne Carton moyen : « ${nb(await row.textContent())} »`);
+    await row.scrollIntoViewIfNeeded();
+    await shot('mgr-6-prix-par-agence');
+    assert.equal(nb(await page.textContent('#alertBadge')), '1');
+    await page.click('[data-go=sms]'); await page.waitForSelector('#priceAlerts');
+    const n = nb(await page.textContent('#priceAlerts'));
+    assert.match(n, /Prix différent : Carton moyen — fenix mot ngafula \(Jean\) 2 700 FC au lieu de 2 500 FC · Agence : Av\. Kimwenza 12.*\+243 812 345 678/);
+    seen.push(`Notifications du propriétaire : « ${n} »`);
+    await page.click('[data-go=messages]'); await page.waitForSelector('#msgList');
+    assert.match(nb(await page.textContent('#msgList')), /Prix du carton moyen changé après la réunion\./);
+    await page.fill('#msgIn', 'Merci Jean, on garde 2 700 FC chez toi.'); await page.click('#msgF button');
+    await page.waitForSelector('text=Merci Jean, on garde 2 700 FC chez toi.');
+    // le propriétaire aligne toutes les agences : plus d'écart
+    await page.click('[data-go=articles]'); await page.waitForSelector('#stockTable');
+    const all = page.locator('#stockTable tr', { hasText: 'Carton moyen' }).locator('[data-price]');
+    await all.fill('2700'); await all.press('Tab');
+    await page.waitForFunction(() => ![...document.querySelectorAll('#stockTable tr')].find((t) => t.textContent.includes('Carton moyen'))?.querySelector('[data-gap]'));
+    await page.waitForFunction(() => document.querySelector('#alertBadge').classList.contains('hidden'));
   });
   await check('Journal (propriétaire) : création du produit, stock, vente de Jean avec l’heure ; filtres ; bouton Imprimer', async () => {
     await page.click('[data-go=journal]'); await page.waitForSelector('#jTable');

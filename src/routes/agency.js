@@ -7,6 +7,9 @@ import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
 import { log as journal, fcTxt } from '../journal.js';
+import { agencyPrice } from '../prices.js';
+// Prix et remise DE L'AGENCE (chaque agence a les siens).
+const withAgencyPrice = (p, aid) => (p ? { ...p, ...agencyPrice(p, aid) } : p);
 import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType, usdCheckout, mixCheckout } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
@@ -43,7 +46,7 @@ r.get('/info', (req, res) => {
   res.json({
     agency: a,
     products: db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = @a
-      WHERE p.active = 1 AND (p.agency_id IS NULL OR p.agency_id = @a) ORDER BY p.category, p.name`).all({ a: a.id }),
+      WHERE p.active = 1 AND (p.agency_id IS NULL OR p.agency_id = @a) ORDER BY p.category, p.name`).all({ a: a.id }).map((p) => withAgencyPrice(p, a.id)),
     waiting: db.prepare(`SELECT tracking, recipient_name, recipient_phone, cod_amount_fc, price_fc, pay_method, shipping_paid, created_at
       FROM shipments WHERE pickup_agency_id = ? AND status = 'disponible_agence' ORDER BY id`).all(a.id)
       .map((s) => ({ ...s, due: amountDue(s).total })),
@@ -91,7 +94,7 @@ r.get('/products/barcode/:code', (req, res) => {
   const p = db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = ?
     WHERE p.barcode = ? AND p.active = 1 AND (p.agency_id IS NULL OR p.agency_id = ?)`).get(req.agency.id, code, req.agency.id);
   if (!p) fail(404, 'Produit introuvable — vérifiez le code ou ajoutez le produit');
-  res.json(p);
+  res.json(withAgencyPrice(p, req.agency.id));
 });
 
 // Vente d'articles et de services : tout passe par l'écran d'encaissement (montant reçu, monnaie).
@@ -122,7 +125,7 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
     }
     let subtotal = 0, discount = 0;
     const lines = items.map((i) => {
-      const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1 AND (agency_id IS NULL OR agency_id = ?)').get(i.product_id, req.agency.id) || fail(400, 'Article inconnu');
+      const p = withAgencyPrice(db.prepare('SELECT * FROM products WHERE id = ? AND active = 1 AND (agency_id IS NULL OR agency_id = ?)').get(i.product_id, req.agency.id) || fail(400, 'Article inconnu'), req.agency.id);
       const qty = Math.round(Number(i.qty));
       const ppct = Number(p.discount_pct) || 0;
       // Une remise envoyée par la caisse qui n'est pas celle du produit est refusée (écran contourné, ancienne version…).

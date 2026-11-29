@@ -35,8 +35,20 @@ try {
   await agent.login('0830000001', 'demo123');
   const other = (await agent.ok('GET', '/api/agency/info')).agency; // agence de démo (une AUTRE agence)
   await owner.ok('PUT', '/api/admin/seller-pin', { pin: '2468' });
-  const ngafula = (await owner.ok('POST', '/api/admin/agencies', { name: 'fenix mot ngafula', kind: 'agence', commune: 'Mont-Ngafula' })).id;
+  const ngafula = (await owner.ok('POST', '/api/admin/agencies', { name: 'fenix mot ngafula', kind: 'agence', commune: 'Mont-Ngafula',
+    address: 'Av. de l’Université 45, Q. Kimbwala, Mont-Ngafula', email: 'Ngafula@Fenix.cd', phone: '+243 812 345 678' })).id;
   let jeanId, marieId, savon;
+
+  console.log('Coordonnées de l’agence');
+  await check('propriétaire crée une agence avec adresse complète, e-mail, téléphone → enregistrés et affichés ; e-mail ou téléphone faux → 400', async () => {
+    const a = (await owner.ok('GET', '/api/admin/agencies')).find((x) => x.id === ngafula);
+    assert.deepEqual([a.address, a.email, a.phone], ['Av. de l’Université 45, Q. Kimbwala, Mont-Ngafula', 'ngafula@fenix.cd', '+243 812 345 678']);
+    assert.equal(code(await owner.call('POST', '/api/admin/agencies', { name: 'X', kind: 'agence', email: 'pas-un-email' })), 400);
+    assert.equal(code(await owner.call('POST', '/api/admin/agencies', { name: 'X', kind: 'agence', phone: '12' })), 400);
+    const js = (await pub.call('GET', '/admin/admin.js')).data;
+    assert.ok(js.includes('function agencyContactHtml') && js.includes("['Adresse', a.address], ['E-mail', a.email], ['Téléphone', a.phone]"));
+    values.push(`agence créée : ${a.address} · ${a.email} · ${a.phone}`);
+  });
 
   console.log('Rôle manager : création par le propriétaire');
   await check('propriétaire crée le manager « Jean » pour « fenix mot ngafula » (agence obligatoire)', async () => {
@@ -93,6 +105,18 @@ try {
     assert.equal(code(await jean.call('POST', `/api/admin/merchants/${m.id}/status`, { status: 'suspendu' })), 403);
   });
 
+  await check('Jean met à jour l’adresse, l’e-mail et le téléphone de SON agence → accepté ; nom, commission ou autre agence → 403', async () => {
+    await jean.ok('PATCH', `/api/admin/agencies/${ngafula}`, { address: 'Av. Kimwenza 12, Q. Kindele, Mont-Ngafula', email: 'jean.ngafula@fenix.cd', phone: '0812 000 111' });
+    const a = (await jean.ok('GET', '/api/admin/agencies'))[0];
+    assert.deepEqual([a.id, a.address, a.email, a.phone], [ngafula, 'Av. Kimwenza 12, Q. Kindele, Mont-Ngafula', 'jean.ngafula@fenix.cd', '0812 000 111']);
+    assert.equal(code(await jean.call('PATCH', `/api/admin/agencies/${ngafula}`, { name: 'Pirate' })), 403);
+    assert.equal(code(await jean.call('PATCH', `/api/admin/agencies/${ngafula}`, { address: 'x', commission_pct: 0 })), 403);
+    assert.equal(code(await jean.call('PATCH', `/api/admin/agencies/${other.id}`, { address: 'x' })), 403);
+    const j = (await owner.ok('GET', '/api/admin/journal?action=agence_coordonnees')).rows[0];
+    assert.equal(j.user_name, 'Jean'); assert.match(j.detail, /adresse Av\. de l’Université 45.* → Av\. Kimwenza 12/);
+    values.push(`Jean met à jour son agence : ${a.address} · ${a.email} · ${a.phone}`);
+  });
+
   console.log('Manager : refusé (403)');
   await check('Jean crée un manager ou un admin → 403', async () => {
     for (const role of ['manager', 'admin']) {
@@ -126,7 +150,8 @@ try {
   await check('Jean : stock et produits d’une autre agence → 403', async () => {
     assert.equal(code(await jean.call('POST', '/api/admin/stock', { agency_id: other.id, product_id: savon, delta: 5 })), 403);
     const common = db.prepare('SELECT id FROM products WHERE agency_id IS NULL AND is_service = 0 LIMIT 1').get().id;
-    assert.equal(code(await jean.call('PATCH', `/api/admin/products/${common}`, { price_fc: 1 })), 403); // article commun : prix de toutes les agences
+    // Article commun : Jean ne change PAS le nom (ni rien d'autre que le prix et la remise de son agence).
+    assert.equal(code(await jean.call('PATCH', `/api/admin/products/${common}`, { name: 'Pirate' })), 403);
     const autre = (await owner.ok('POST', '/api/admin/products', { name: 'Article autre agence', category: 'Fournitures', price_fc: 1000 })).id;
     db.prepare('UPDATE products SET agency_id = ? WHERE id = ?').run(other.id, autre);
     assert.equal(code(await jean.call('PATCH', `/api/admin/products/${autre}`, { price_fc: 1 })), 403);
@@ -196,6 +221,113 @@ try {
     values.push(`propriétaire depuis le compte de Jean (téléphone + mot de passe + PIN) : ${sw.status}, rôle ${sw.data.user.role}`);
   });
 
+  console.log('Prix par agence, alerte « prix différent », chat');
+  let soap;
+  const gombe = other; // « Agence Gombe (dépôt central) »
+  const price = async (cl, aid, pid) => (await cl.ok('GET', `/api/agency/info${cl === owner ? `?agency_id=${aid}` : ''}`)).products.find((x) => x.id === pid);
+  await check('propriétaire crée « Savon liquide (commun) » 5 000 FC : même prix dans toutes les agences', async () => {
+    soap = (await owner.ok('POST', '/api/admin/products', { name: 'Savon liquide (commun)', category: 'Fournitures', price_fc: 5000 })).id;
+    await owner.ok('POST', '/api/admin/stock', { agency_id: ngafula, product_id: soap, delta: 10 });
+    await owner.ok('POST', '/api/admin/stock', { agency_id: gombe.id, product_id: soap, delta: 10 });
+    const p = (await owner.ok('GET', '/api/admin/products')).products.find((x) => x.id === soap);
+    assert.ok(p.prices.length >= 3 && p.prices.every((x) => x.price_fc === 5000 && x.discount_pct === 0)); assert.equal(p.gap, false);
+  });
+  await check('Jean : savon 5 000 → 5 500 FC dans SON agence ; Agence Gombe reste à 5 000 FC ; chaque caisse vend à son prix', async () => {
+    const r = await jean.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 5500 });
+    assert.equal(r.price_gaps.length, 1);
+    assert.equal((await price(jean, ngafula, soap)).price_fc, 5500);
+    assert.equal((await price(agent, gombe.id, soap)).price_fc, 5000);
+    assert.equal((await jean.ok('GET', '/api/admin/products')).products.find((x) => x.id === soap).price_fc, 5500);
+    // Jean essaie de viser une autre agence : ignoré, c'est toujours SON agence qui change.
+    await jean.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 5500, agency_id: gombe.id });
+    assert.equal((await price(agent, gombe.id, soap)).price_fc, 5000);
+    const s1 = await jean.ok('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 5500, items: [{ product_id: soap, qty: 1 }] });
+    const s2 = await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 5000, items: [{ product_id: soap, qty: 1 }] });
+    assert.equal(s1.total_fc, 5500); assert.equal(s2.total_fc, 5000);
+    assert.equal(db.prepare('SELECT unit_price_fc FROM sale_items WHERE sale_id = ?').get(s1.id).unit_price_fc, 5500);
+    values.push(`prix par agence : fenix mot ngafula ${s1.total_fc} FC, Agence Gombe ${s2.total_fc} FC (ventes réelles)`);
+  });
+  await check('propriétaire : voit les prix de chaque agence, l’écart est marqué ; alerte dans Notifications', async () => {
+    const p = (await owner.ok('GET', '/api/admin/products')).products.find((x) => x.id === soap);
+    assert.equal(p.gap, true);
+    assert.equal(p.prices.find((x) => x.agency_id === ngafula).price_fc, 5500); assert.equal(p.prices.find((x) => x.agency_id === gombe.id).price_fc, 5000);
+    const al = await owner.ok('GET', '/api/messages/alerts');
+    const a = al.find((x) => x.product_id === soap);
+    assert.match(a.message, /^Prix différent : Savon liquide \(commun\) — fenix mot ngafula \(Jean\) 5\s500 FC au lieu de 5\s000 FC · Agence : Av\. Kimwenza 12, Q\. Kindele, Mont-Ngafula · jean\.ngafula@fenix\.cd · 0812 000 111$/);
+    assert.equal((await owner.ok('GET', '/api/messages/unread')).alerts, 1);
+    values.push(`notification du propriétaire : « ${a.message} »`);
+  });
+  await check('Jean : message automatique dans son chat + alerte dans son back office', async () => {
+    assert.equal((await jean.ok('GET', '/api/messages/unread')).unread, 1);
+    const al = await jean.ok('GET', '/api/messages/alerts');
+    assert.equal(al.length, 1); assert.equal(al[0].agency_id, ngafula);
+    const t = await jean.ok('GET', `/api/messages/${jeanId}`);
+    const auto = t.messages.find((m) => m.auto);
+    assert.equal(auto.from_role, 'system'); assert.match(auto.body, /^Prix différent : Savon liquide \(commun\) — fenix mot ngafula \(Jean\) 5\s500 FC au lieu de 5\s000 FC · Agence : .*0812 000 111\./);
+    assert.equal((await jean.ok('GET', '/api/messages/unread')).unread, 0); // lu en ouvrant la conversation
+    // Le même prix renvoyé ne crée pas de 2e message.
+    await jean.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 5500, discount_pct: 0 });
+    assert.equal((await jean.ok('GET', `/api/messages/${jeanId}`)).messages.filter((m) => m.auto).length, 1);
+    values.push(`message automatique à Jean : « ${auto.body} »`);
+  });
+  await check('journal : changement de prix avec l’agence, ancien → nouveau, nom de Jean', async () => {
+    const e = (await owner.ok('GET', `/api/admin/journal?action=prix&product=${soap}`)).rows[0];
+    assert.equal(e.user_name, 'Jean'); assert.equal(e.agency_name, 'fenix mot ngafula');
+    assert.match(e.detail, /^fenix mot ngafula : prix de vente 5\s000 FC → 5\s500 FC$/);
+    values.push(`journal : « ${e.detail} » par ${e.user_name}`);
+  });
+  await check('Jean remet 5 000 FC → plus d’écart, plus d’alerte ni de nouveau message', async () => {
+    const r = await jean.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 5000 });
+    assert.equal(r.price_gaps.length, 0);
+    assert.equal((await owner.ok('GET', '/api/messages/alerts')).filter((x) => x.product_id === soap).length, 0);
+    assert.equal((await jean.ok('GET', '/api/messages/alerts')).length, 0);
+    assert.equal((await owner.ok('GET', '/api/admin/products')).products.find((x) => x.id === soap).gap, false);
+    assert.equal((await jean.ok('GET', `/api/messages/${jeanId}`)).messages.filter((m) => m.auto).length, 1);
+    // Remise différente seulement : écart aussi.
+    assert.equal((await jean.ok('PATCH', `/api/admin/products/${soap}`, { discount_pct: 1 })).price_gaps.length, 1);
+    assert.equal((await jean.ok('PATCH', `/api/admin/products/${soap}`, { discount_pct: 0 })).price_gaps.length, 0);
+  });
+  await check('propriétaire change le prix d’UNE agence, puis de toutes → plus d’écart', async () => {
+    await owner.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 4800, agency_id: gombe.id });
+    assert.equal((await price(agent, gombe.id, soap)).price_fc, 4800); assert.equal((await price(jean, ngafula, soap)).price_fc, 5000);
+    assert.equal((await owner.ok('GET', '/api/messages/alerts')).filter((x) => x.product_id === soap).length, 1);
+    await owner.ok('PATCH', `/api/admin/products/${soap}`, { price_fc: 5200 });
+    assert.equal((await price(agent, gombe.id, soap)).price_fc, 5200); assert.equal((await price(jean, ngafula, soap)).price_fc, 5200);
+    assert.equal((await owner.ok('GET', '/api/messages/alerts')).filter((x) => x.product_id === soap).length, 0);
+  });
+  await check('exemple de Persy : Eau à 1 200 FC partout, une agence oublie et reste à 1 100 FC → notification avec le nom du manager', async () => {
+    const eau = (await owner.ok('POST', '/api/admin/products', { name: 'Eau', category: 'Boissons', price_fc: 1100 })).id;
+    // Réunion : tout le monde passe à 1 200 FC ; chaque agence applique elle-même… sauf celle de Jean.
+    for (const a of (await owner.ok('GET', '/api/admin/agencies')).filter((x) => x.id !== ngafula)) await owner.ok('PATCH', `/api/admin/products/${eau}`, { price_fc: 1200, agency_id: a.id });
+    const a = (await owner.ok('GET', '/api/messages/alerts')).find((x) => x.product_id === eau);
+    assert.equal(a.message.replace(/[\u202f\u00a0]/g, ' '), 'Prix différent : Eau — fenix mot ngafula (Jean) 1 100 FC au lieu de 1 200 FC · Agence : Av. Kimwenza 12, Q. Kindele, Mont-Ngafula · jean.ngafula@fenix.cd · 0812 000 111');
+    const auto = (await jean.ok('GET', `/api/messages/${jeanId}`)).messages.filter((m) => m.auto).at(-1);
+    assert.ok(auto.body.startsWith(a.message));
+    values.push(`exemple Eau : « ${a.message} » ; Jean reçoit le même message dans son chat`);
+    await jean.ok('PATCH', `/api/admin/products/${eau}`, { price_fc: 1200 });
+    assert.equal((await owner.ok('GET', '/api/messages/alerts')).filter((x) => x.product_id === eau).length, 0);
+  });
+  await check('chat : propriétaire → Jean, Jean → propriétaire, non lus ; vendeur 403 ; Jean ne lit pas une autre conversation', async () => {
+    await jean.ok('GET', `/api/messages/${jeanId}`); // messages automatiques précédents (remise 1 %) : lus
+    await owner.ok('POST', `/api/messages/${jeanId}`, { body: 'Réunion lundi 9 h : nouveaux prix du savon.' });
+    assert.equal((await jean.ok('GET', '/api/messages/unread')).unread, 1);
+    const t = await jean.ok('GET', `/api/messages/${jeanId}`);
+    const last = t.messages.at(-1);
+    assert.equal(last.body, 'Réunion lundi 9 h : nouveaux prix du savon.'); assert.equal(last.from_role, 'admin'); assert.ok(last.created_at);
+    await jean.ok('POST', `/api/messages/${jeanId}`, { body: 'Bien reçu, je serai là.' });
+    const th = (await owner.ok('GET', '/api/messages/threads')).find((x) => x.id === jeanId);
+    assert.equal(th.unread, 1); assert.equal(th.last.body, 'Bien reçu, je serai là.');
+    assert.equal((await owner.ok('GET', `/api/messages/${jeanId}`)).messages.at(-1).from_name, 'Jean');
+    assert.equal((await owner.ok('GET', '/api/messages/threads')).find((x) => x.id === jeanId).unread, 0);
+    const paul = db.prepare("SELECT id FROM users WHERE phone = '0840000002'").get().id;
+    assert.equal(code(await jean.call('GET', `/api/messages/${paul}`)), 403);
+    assert.equal(code(await jean.call('POST', `/api/messages/${paul}`, { body: 'x' })), 403);
+    assert.equal((await jean.ok('GET', '/api/messages/threads')).length, 1);
+    for (const [m, u] of [['GET', '/api/messages/threads'], ['GET', `/api/messages/${jeanId}`], ['POST', `/api/messages/${jeanId}`]])
+      assert.equal(code(await marie.call(m, u, m === 'POST' ? { body: 'x' } : undefined)), 403);
+    values.push('chat : propriétaire → Jean ok, Jean → propriétaire ok, vendeuse Marie 403');
+  });
+
   console.log('Journal d’activité');
   await check('chaque action crée une entrée : qui, quand, quoi, ancien → nouveau', async () => {
     const j = await owner.ok('GET', '/api/admin/journal');
@@ -218,7 +350,7 @@ try {
     // Changement de prix par le propriétaire : ancien → nouveau
     await owner.ok('PATCH', `/api/admin/products/${savon}`, { price_fc: 5500 });
     const prix = (await owner.ok('GET', '/api/admin/journal?action=prix')).rows[0];
-    assert.match(prix.detail, /^Prix de vente : 5\s000 FC → 5\s500 FC$/); assert.equal(prix.user_role, 'admin');
+    assert.match(prix.detail, /^fenix mot ngafula : prix de vente 5\s000 FC → 5\s500 FC$/); assert.equal(prix.user_role, 'admin');
     // Clôture de caisse
     await jean.ok('POST', '/api/agency/close', { given_cash_fc: 20925 });
     assert.ok((await owner.ok('GET', '/api/admin/journal?action=cloture_caisse')).rows[0].detail.includes('fenix mot ngafula'));
@@ -234,7 +366,7 @@ try {
     assert.equal((await owner.ok('GET', `/api/admin/journal?q=%23000777`)).rows[0].detail, 'Reçu #000777 · vieille vente');
     assert.equal((await owner.ok('GET', `/api/admin/journal?action=stock_reception&user=${jeanId}&to=${day}`)).rows[0].detail, 'Réception : 5 → 15 (+10)');
     const byProduct = await owner.ok('GET', '/api/admin/journal?product=Savon');
-    assert.ok(byProduct.rows.every((x) => x.product_name === 'Savon liquide')); assert.ok(byProduct.total >= 6);
+    assert.ok(byProduct.rows.every((x) => x.product_name.startsWith('Savon liquide'))); assert.ok(byProduct.total >= 6);
     values.push(`recherche du ${day} : ${old.total} entrées (vieille vente + vieux stock) ; produit « Savon » : ${byProduct.total} entrées`);
   });
   await check('journal : impossible à modifier ou effacer ; le nettoyage des notifications n’y touche pas', async () => {

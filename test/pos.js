@@ -32,7 +32,7 @@ try {
     assert.equal(checkout({ subtotal: 8000, method: 'airtel', received: 8500 }).change, 500);
     assert.equal(checkout({ subtotal: 8000, method: 'carte', received: '' }).total, 8000);
   });
-  await check('remise en % par ligne, décidée par le vendeur : 20 %, 10 % + 50 %, 0 %, 100 %, > 100 % refusé', () => {
+  await check('remise en % par ligne (calcul) : 20 %, 10 % + 50 %, 0 %, 100 %, > 100 % refusé', () => {
     assert.deepEqual(priceLine({ qty: 2, price: 2500, pct: 20 }), { gross: 5000, pct: 20, discount: 1000, net: 4000 });
     const a = priceLine({ qty: 1, price: 6000, pct: 10 }), b = priceLine({ qty: 3, price: 1000, pct: 50 });
     assert.equal(a.discount + b.discount, 600 + 1500);
@@ -154,10 +154,13 @@ try {
     });
     let saleId;
     await check('vente : remise, montant reçu, monnaie ; stock baissé ; caisse = total', async () => {
+      // La remise est réglée sur le produit : crackers 20 % le temps de cette vente.
+      await admin.ok('PATCH', `/api/admin/products/${crackers.id}`, { discount_pct: 20 });
       // 2 × 2 500 FC avec 20 % → remise 1 000 FC, ligne à 4 000 FC ; spray sans remise
       const s = await agent.ok('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 20000,
         items: [{ product_id: crackers.id, qty: 2, discount_pct: 20 }, { product_id: starch.id, qty: 1, discount_pct: 0 }] });
       saleId = s.id;
+      await admin.ok('PATCH', `/api/admin/products/${crackers.id}`, { discount_pct: 0 });
       assert.equal(s.subtotal_fc, 11000); assert.equal(s.total_fc, 10000); assert.equal(s.change_fc, 10000); assert.equal(s.receipt_no, receiptNo(s.id));
       const info = await agent.ok('GET', '/api/agency/info');
       assert.equal(info.products.find((p) => p.id === crackers.id).qty, 4); assert.equal(info.products.find((p) => p.id === starch.id).qty, 3);
@@ -165,7 +168,7 @@ try {
       const card = await agent.ok('POST', '/api/agency/sales', { pay_method: 'carte', items: [{ product_id: starch.id, qty: 1 }] });
       assert.equal(card.total_fc, 6000); assert.equal(card.change_fc, 0);
     });
-    await check('remises en % enregistrées par ligne ; 100 % = gratuit ; > 100 % refusé sans rien vendre', async () => {
+    await check('remises en % enregistrées par ligne ; % qui n’est pas celui du produit refusé sans rien vendre', async () => {
       const { db } = await import('../src/db.js');
       const lines = db.prepare('SELECT product_id, discount_pct, discount_fc FROM sale_items WHERE sale_id = ? ORDER BY product_id').all(saleId);
       assert.deepEqual(lines.find((l) => l.product_id === crackers.id), { product_id: crackers.id, discount_pct: 20, discount_fc: 1000 });
@@ -173,10 +176,10 @@ try {
       assert.equal(db.prepare('SELECT discount_fc FROM sales WHERE id = ?').get(saleId).discount_fc, 1000);
       const before = (await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty;
       const bad = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 99999, items: [{ product_id: starch.id, qty: 1, discount_pct: 150 }] });
-      assert.equal(bad.status, 400); assert.match(bad.data.error, /150 % impossible.*maximum 100 %/);
+      assert.equal(bad.status, 400); assert.match(bad.data.error, /Remise non autorisée pour « Spray amidon »/);
       assert.equal((await agent.ok('GET', '/api/agency/info')).products.find((p) => p.id === starch.id).qty, before);
       // reçu insuffisant après remises → bloqué
-      const low = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 2999, items: [{ product_id: starch.id, qty: 1, discount_pct: 50 }] });
+      const low = await agent.call('POST', '/api/agency/sales', { pay_method: 'cash', amount_received_fc: 2999, items: [{ product_id: starch.id, qty: 1 }] });
       assert.equal(low.status, 400); assert.match(low.data.error, /insuffisant/);
     });
     await check('stock en transaction : montant insuffisant ou stock insuffisant → rien n’est vendu, rien ne bouge', async () => {

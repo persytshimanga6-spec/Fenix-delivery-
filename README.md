@@ -203,7 +203,7 @@ Le test fait tout le parcours sur une base temporaire : inscription, envoi, rama
 
 ## Technique
 
-Node.js 22, Express, SQLite (`better-sqlite3`), cartes OpenStreetMap (Leaflet), scan QR (`html5-qrcode`). Aucun service payant. Mots de passe chiffrés (bcrypt), connexion par cookie sécurisé, droits par rôle (admin, agent, livreur, commerçant), codes de livraison stockés chiffrés.
+Node.js 22, Express, SQLite (`better-sqlite3`), cartes OpenStreetMap (Leaflet), scan QR (`html5-qrcode`). Aucun service payant. Mots de passe chiffrés (bcrypt), connexion par cookie sécurisé, droits par rôle (propriétaire admin, manager d’agence, agent vendeur, livreur, commerçant), journal d’activité en ajout seulement, codes de livraison stockés chiffrés.
 
 ```
 src/server.js        routes publiques, commerçant, étiquette
@@ -218,3 +218,12 @@ src/seed.js          communes, tarifs, démo
 public/              les pages web
 test/e2e.js          test complet
 ```
+
+## Rôles en agence et Journal
+
+- **Propriétaire (admin)** : tout. Crée les managers (agence obligatoire), bloque n'importe quel compte, voit le **Journal**.
+- **Manager (gérant d'agence)** : produits et stock de SON agence (y compris la « Remise % » du produit), livreurs (ajout, candidatures), vendeurs de SON agence (créer, bloquer), commerçants (valider), caisse de SON agence. Tout le reste est refusé par le serveur (403). Un article commun à toutes les agences : le manager gère son stock, mais seul le propriétaire change son prix.
+- **Vendeur (agent)** : vente au comptoir seulement.
+- **Remise par produit** : réglée dans la fiche produit (ex. 0,5 %), appliquée toute seule à la caisse ; une autre remise envoyée par la caisse est refusée.
+- **« Mode administrateur »** depuis un compte manager ou vendeur : il faut le téléphone + le mot de passe du propriétaire (+ le PIN). Le PIN seul ne suffit jamais.
+- **Journal** (`journal`) : ventes, mouvements de stock, prix, remises, comptes, connexions, clôtures. Ajout seulement : la base refuse toute modification ou suppression ; le nettoyage des notifications n'y touche pas.

@@ -115,13 +115,21 @@ try {
 
   let receipt;
   await check('caisse : scan → paiement ouvert tout de suite ; « Scanner un autre article » ; code inconnu → pas de paiement ; encaissement et reçu', async () => {
+    // Remise réglée sur le produit (back office) : Biscuits crackers à 20 % pour cette vente.
+    const setPct = (pct) => page.evaluate(async (v) => {
+      const { products } = await (await fetch('/api/admin/products')).json();
+      const id = products.find((x) => x.name === 'Biscuits crackers').id;
+      const r = await fetch(`/api/admin/products/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ discount_pct: v }) });
+      if (!r.ok) throw new Error('remise produit : ' + r.status);
+    }, pct);
+    await setPct(20);
     await page.goto(`${base}/agence/#vente`); await page.waitForSelector('#codeIn');
     const money = async (sel) => (await page.textContent(sel)).replace(/[  ]/g, ' ');
     // 1er scan : ajouté (+1) et paiement ouvert avec le bon total
     await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter');
     await page.waitForSelector('#payDlg[open]');
     assert.match(await page.textContent('#scanMsg'), /Ajouté : « Biscuits crackers » \(\+1\)/);
-    assert.equal(await money('#payTotal'), '2 500 FC');
+    assert.equal(await money('#payTotal'), '2 000 FC'); // 2 500 − 20 % (remise du produit)
     assert.match(await page.textContent('#payLines'), /Biscuits crackers/);
     assert.ok(await page.locator('#payLines .thumb').count(), 'photo de la ligne');
     // « Scanner un autre article » : retour à la vente, panier gardé, 2e scan → paiement avec le total des deux
@@ -129,22 +137,16 @@ try {
     assert.equal(await money('#cartTotal'), '2 500 FC');
     await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter');
     await page.waitForSelector('#payDlg[open]'); await page.waitForTimeout(100);
-    assert.equal(await money('#payTotal'), '5 000 FC');
+    assert.equal(await money('#payTotal'), '4 000 FC');
     // code inconnu : message clair, le paiement ne s'ouvre pas
     await page.click('#payMore');
     await page.fill('#codeIn', '999'); await page.press('#codeIn', 'Enter'); await page.waitForTimeout(400);
     assert.equal(await page.textContent('#scanMsg'), 'Produit introuvable — vérifiez le code ou ajoutez le produit');
     assert.equal(await page.locator('#payDlg[open]').count(), 0);
     await shot('pos-4-caisse-panier');
-    // « Encaisser » rouvre le paiement ; remise en % sur la ligne, montant reçu, monnaie
+    // « Encaisser » rouvre le paiement ; remise du produit (20 %) appliquée toute seule, le vendeur ne peut pas la changer
     await page.click('#checkout'); await page.waitForSelector('#payDlg[open]');
-    const pct = page.locator('#payLines [data-pct]').first();
-    await pct.fill('150');
-    assert.match(await page.textContent('#payErr'), /150 % impossible pour « Biscuits crackers » : maximum 100 %/);
-    assert.ok(await page.locator('#payGo').isDisabled(), 'remise > 100 % refusée');
-    await pct.fill('100');
-    assert.equal(await money('#payTotal'), '0 FC'); // ligne gratuite
-    await pct.fill('20');
+    assert.equal(await page.locator('#payLines [data-pct], #payLines input').count(), 0, 'pas de champ % pour le vendeur');
     assert.equal(await money('#paySub'), '5 000 FC'); assert.equal(await money('#payDiscTotal'), '− 1 000 FC'); assert.equal(await money('#payTotal'), '4 000 FC');
     assert.match(await money('#payLines [data-disc]'), /Remise 20 % : − 1 000 FC/); assert.equal(await money('#payLines [data-net]'), '4 000 FC');
     await page.fill('#payReceived', '1000');
@@ -154,6 +156,7 @@ try {
     assert.equal(await money('#payChange'), '6 000 FC');
     await shot('pos-5-encaissement');
     const r1 = await payAndReceipt();
+    await setPct(0);
     receipt = r1.text;
     assert.equal(r1.no, '#000001'); assert.match((await page.textContent('#recuSum')).replace(/[\u202f\u00a0]/g, ' '), /Total 4 000 FC · monnaie à rendre 6 000 FC/);
     for (const t of ['#000001', 'Sous-total', '5 000 FC', 'Remise 20 %', '− 1 000 FC', 'Total de la ligne', '4 000 FC', 'Remise totale', 'Montant reçu', '10 000 FC', 'Monnaie rendue', '6 000 FC',
@@ -326,7 +329,7 @@ try {
     await m.tap('#checkout'); await m.waitForSelector('#payDlg[open]');
     const dlgBox = await box(m, '#payDlg');
     assert.ok(dlgBox.x >= 0 && dlgBox.width <= 390.5, 'encaissement en pleine largeur');
-    for (const sel of ['#payMethod', '#payReceived', '#payGo', '#payMore', '#payLines [data-pct]']) {
+    for (const sel of ['#payMethod', '#payReceived', '#payGo', '#payMore', '#payLines [data-net]']) {
       const r = await box(m, sel); assert.ok(r.x >= 0 && r.x + r.width <= 390.5, `${sel} coupé`);
     }
     const nameBox = await box(m, '#payLines .cartline > span:not(.thumb)');

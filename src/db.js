@@ -259,3 +259,27 @@ addColumn('closings', 'usd_received', 'REAL NOT NULL DEFAULT 0');
 addColumn('sales', 'client_key', 'TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_key ON sales(agency_id, client_key) WHERE client_key IS NOT NULL'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');
+
+// ----- Rôle manager (gérant d'agence) et remise réglée sur le produit -----
+addColumn('products', 'discount_pct', 'REAL NOT NULL DEFAULT 0');
+// Article propre à une agence (créé par son manager). NULL = catalogue commun, géré par le propriétaire.
+addColumn('products', 'agency_id', 'INTEGER REFERENCES agencies(id)'); // remise automatique à la caisse (0 = aucune)
+
+// ----- Journal d'activité : ajout seulement, jamais modifié ni effacé -----
+db.exec(`
+CREATE TABLE IF NOT EXISTS journal (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  user_id INTEGER, user_name TEXT, user_role TEXT, agency_id INTEGER,
+  action TEXT NOT NULL,
+  product_id INTEGER, product_name TEXT,
+  entity TEXT, entity_id INTEGER,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_journal_at ON journal(at);
+CREATE INDEX IF NOT EXISTS idx_journal_action ON journal(action);
+CREATE INDEX IF NOT EXISTS idx_journal_user ON journal(user_id);
+CREATE INDEX IF NOT EXISTS idx_journal_product ON journal(product_id);
+CREATE TRIGGER IF NOT EXISTS journal_no_update BEFORE UPDATE ON journal BEGIN SELECT RAISE(ABORT, 'Journal : modification interdite'); END;
+CREATE TRIGGER IF NOT EXISTS journal_no_delete BEFORE DELETE ON journal BEGIN SELECT RAISE(ABORT, 'Journal : suppression interdite'); END;
+`);

@@ -15,9 +15,26 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { log, search as searchJournal, ACTIONS, fcTxt } from '../journal.js';
 
 const r = express.Router();
 const int = (v) => Math.round(Number(v) || 0);
+
+// ----- Manager (gérant d'agence) : seulement ces routes. Tout le reste du back office → 403 (refus du serveur). -----
+const MANAGER_ROUTES = [
+  ['GET', /^\/products$/], ['GET', /^\/products\/(lookup|barcode)\/[^/]+$/], ['POST', /^\/products$/], ['PATCH', /^\/products\/\d+$/],
+  ['POST', /^\/products\/\d+\/photo$/], ['DELETE', /^\/products\/\d+\/photo$/], ['POST', /^\/stock$/],
+  ['GET', /^\/users$/], ['POST', /^\/users$/], ['PATCH', /^\/users\/\d+$/], ['GET', /^\/applications$/], ['POST', /^\/applications\/\d+$/],
+  ['GET', /^\/merchants$/], ['POST', /^\/merchants\/\d+\/status$/], ['GET', /^\/agencies$/], ['GET', /^\/whoami$/]
+];
+const isManager = (req) => req.user.role === 'manager';
+r.use((req, _res, next) => {
+  if (!isManager(req)) return next();
+  if (!req.user.agency_id) return next(Object.assign(new Error('Compte manager sans agence : demandez au propriétaire'), { status: 403 }));
+  const ok = MANAGER_ROUTES.some(([m, re]) => m === req.method && re.test(req.path));
+  next(ok ? undefined : Object.assign(new Error('Accès refusé : réservé au propriétaire'), { status: 403 }));
+});
+r.get('/whoami', (req, res) => res.json({ role: req.user.role, agency_id: req.user.agency_id }));
 
 r.get('/dashboard', (_req, res) => {
   const c = (sql, ...p) => db.prepare(sql).get(...p).n;
@@ -120,10 +137,14 @@ r.post('/shipments/:t/resend-code', limits.resend, async (req, res) => {
 r.post('/depot/scan', (req, res) => res.json(depotScan(mustGet(req.body.tracking), req.user)));
 
 // ----- Personnes -----
-r.get('/users', (_req, res) => res.json(db.prepare(`SELECT u.id, u.role, u.name, u.phone, u.zone, u.active, u.agency_id, a.name agency_name, u.created_at, u.driver_kind,
+r.get('/users', (req, res) => {
+  const rows = db.prepare(`SELECT u.id, u.role, u.name, u.phone, u.zone, u.active, u.agency_id, a.name agency_name, u.created_at, u.driver_kind,
   p.license_no, p.experience_years, p.status application_status
   FROM users u LEFT JOIN agencies a ON a.id = u.agency_id LEFT JOIN driver_profiles p ON p.user_id = u.id
-  WHERE u.role != 'commercant' AND COALESCE(p.status, 'valide') != 'en_attente' ORDER BY u.role, u.name`).all()));
+  WHERE u.role != 'commercant' AND COALESCE(p.status, 'valide') != 'en_attente' ORDER BY u.role, u.name`).all();
+  // Manager : les livreurs et les vendeurs de SON agence seulement.
+  res.json(isManager(req) ? rows.filter((u) => u.role === 'livreur' || (u.role === 'agent' && u.agency_id === req.user.agency_id)) : rows);
+});
 
 // Candidatures de livreurs (formulaire « Postuler »).
 r.get('/applications', (req, res) => {
@@ -131,22 +152,50 @@ r.get('/applications', (req, res) => {
   res.json(db.prepare(`SELECT p.*, u.name full_name, u.phone, u.driver_kind FROM driver_profiles p JOIN users u ON u.id = p.user_id
     WHERE p.status = ? ORDER BY p.created_at`).all(st));
 });
-r.post('/applications/:id', (req, res) => res.json(decide(Number(req.params.id), req.body.decision, req.user.id, req.body.zone)));
+r.post('/applications/:id', (req, res) => {
+  const out = decide(Number(req.params.id), req.body.decision, req.user.id, req.body.zone);
+  const u = db.prepare('SELECT id, name FROM users WHERE id = ?').get(Number(req.params.id));
+  log(req.user, 'candidature_livreur', { entity: 'user', entity_id: u?.id, detail: `${u?.name || ''} : ${req.body.decision === 'valide' ? 'validée' : 'refusée'}` });
+  res.json(out);
+});
 r.post('/users', async (req, res) => {
-  const { role, name, phone, password, agency_id, zone } = req.body;
-  if (!['livreur', 'agent', 'admin'].includes(role)) fail(400, 'Rôle invalide');
+  const { role, name, phone, password, zone } = req.body;
+  let agency_id = req.body.agency_id ? Number(req.body.agency_id) : null;
+  if (!['livreur', 'agent', 'manager', 'admin'].includes(role)) fail(400, 'Rôle invalide');
+  // Manager : il crée des livreurs et des vendeurs (agents) de SA propre agence, jamais un manager ni un admin.
+  if (isManager(req)) {
+    if (!['livreur', 'agent'].includes(role)) fail(403, 'Accès refusé : seul le propriétaire crée un manager ou un administrateur');
+    if (role === 'agent') {
+      if (agency_id && agency_id !== req.user.agency_id) fail(403, 'Accès refusé : vous créez des vendeurs pour votre agence seulement');
+      agency_id = req.user.agency_id;
+    }
+  }
+  const ROLE_LABEL = { livreur: 'livreur', agent: 'vendeur (agent)', manager: 'manager', admin: 'administrateur' };
   // Livreur ajouté par le bureau : mêmes champs que la candidature, validé tout de suite.
-  if (role === 'livreur') return res.status(201).json({ id: await createDriver(req.body, { validated: true, by: req.user.id, zone }) });
+  if (role === 'livreur') {
+    const id = await createDriver(req.body, { validated: true, by: req.user.id, zone });
+    const u = db.prepare('SELECT name, phone FROM users WHERE id = ?').get(id);
+    log(req.user, 'compte_creation', { entity: 'user', entity_id: id, detail: `${u?.name || ''} (${u?.phone || ''}) · rôle livreur` });
+    return res.status(201).json({ id });
+  }
   if (!name || !phone) fail(400, 'Nom et téléphone obligatoires');
   checkPassword(password);
-  if (role === 'agent' && !agency_id) fail(400, 'Choisissez l’agence de l’agent');
+  if (['agent', 'manager'].includes(role) && !agency_id) fail(400, role === 'manager' ? 'Choisissez l’agence du manager' : 'Choisissez l’agence de l’agent');
+  if (agency_id && !db.prepare('SELECT 1 FROM agencies WHERE id = ?').get(agency_id)) fail(400, 'Agence inconnue');
   if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(normPhone(phone))) fail(409, 'Ce numéro a déjà un compte');
   const id = db.prepare('INSERT INTO users (role, name, phone, password_hash, agency_id, zone) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(role, String(name).trim(), normPhone(phone), await hash(password), role === 'agent' ? agency_id : null, zone || null).lastInsertRowid;
+    .run(role, String(name).trim(), normPhone(phone), await hash(password), ['agent', 'manager'].includes(role) ? agency_id : null, zone || null).lastInsertRowid;
+  const ag = agency_id ? db.prepare('SELECT name FROM agencies WHERE id = ?').get(agency_id)?.name : null;
+  log(req.user, 'compte_creation', { entity: 'user', entity_id: id, agency_id, detail: `${String(name).trim()} (${normPhone(phone)}) · rôle ${ROLE_LABEL[role]}${ag ? ` · agence ${ag}` : ''}` });
   res.status(201).json({ id });
 });
 r.patch('/users/:id', async (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id) || fail(404, 'Introuvable');
+  // Manager : seulement bloquer / débloquer un vendeur (agent) de SA propre agence.
+  if (isManager(req)) {
+    if (u.role !== 'agent' || u.agency_id !== req.user.agency_id) fail(403, 'Accès refusé : vous gérez seulement les vendeurs de votre agence');
+    if (Object.keys(req.body).some((k) => k !== 'active')) fail(403, 'Accès refusé : vous pouvez seulement bloquer ou débloquer ce vendeur');
+  }
   if (u.id === req.user.id && req.body.active === false) fail(400, 'Vous ne pouvez pas désactiver votre propre compte');
   if (u.role === 'admin' && u.id !== req.user.id && req.body.password) fail(403, 'Le mot de passe d’un autre administrateur se change seulement par lui-même');
   if (u.role === 'admin' && req.body.active === false
@@ -163,17 +212,26 @@ r.patch('/users/:id', async (req, res) => {
   }
   if (req.body.active === false) revokeAllFor(u.id);
   if ('zone' in req.body) db.prepare('UPDATE users SET zone = ? WHERE id = ?').run(req.body.zone || null, u.id);
+  const who = `${u.name} (${u.role})`;
+  if ('active' in req.body && !!req.body.active !== !!u.active) log(req.user, req.body.active ? 'compte_deblocage' : 'compte_blocage', { entity: 'user', entity_id: u.id, agency_id: u.agency_id, detail: who });
+  if (req.body.password) log(req.user, 'compte_mot_de_passe', { entity: 'user', entity_id: u.id, detail: `${who} : nouveau mot de passe` });
   res.json({ ok: true });
 });
 
-r.get('/merchants', (_req, res) => res.json(db.prepare(`SELECT m.*,
+r.get('/merchants', (req, res) => {
+  const rows = db.prepare(`SELECT m.*,
   (SELECT COUNT(*) FROM shipments s WHERE s.merchant_id = m.id) shipments,
   (SELECT COALESCE(SUM(price_fc),0) FROM shipments s WHERE s.merchant_id = m.id AND s.pay_method = 'compte' AND s.shipping_paid = 0 AND s.status != 'annule') unpaid_fc
-  FROM merchants m ORDER BY CASE m.status WHEN 'en_attente' THEN 0 ELSE 1 END, m.name`).all()));
+  FROM merchants m ORDER BY CASE m.status WHEN 'en_attente' THEN 0 ELSE 1 END, m.name`).all();
+  // Manager : pas d'argent ni de numéros de reversement.
+  res.json(isManager(req) ? rows.map(({ unpaid_fc, payout_number, payout_operator, ...m }) => m) : rows);
+});
 r.post('/merchants/:id/status', async (req, res) => {
   const m = db.prepare('SELECT * FROM merchants WHERE id = ?').get(req.params.id) || fail(404, 'Introuvable');
   if (!['actif', 'suspendu', 'en_attente'].includes(req.body.status)) fail(400, 'Statut invalide');
+  if (isManager(req) && req.body.status !== 'actif') fail(403, 'Accès refusé : le manager valide les commerçants, seul le propriétaire les suspend');
   db.prepare('UPDATE merchants SET status = ? WHERE id = ?').run(req.body.status, m.id);
+  log(req.user, 'commercant_statut', { entity: 'merchant', entity_id: m.id, detail: `${m.name} : ${m.status} → ${req.body.status}` });
   // Le compte de connexion du commerçant n'est actif que s'il est validé.
   db.prepare("UPDATE users SET active = ? WHERE merchant_id = ? AND role = 'commercant'").run(req.body.status === 'actif' ? 1 : 0, m.id);
   if (req.body.status !== 'actif') db.prepare("SELECT id FROM users WHERE merchant_id = ?").all(m.id).forEach((u) => revokeAllFor(u.id));
@@ -223,10 +281,13 @@ r.put('/rates', (req, res) => {
 });
 
 // ----- Agences, points relais, franchises -----
-r.get('/agencies', (_req, res) => res.json(db.prepare(`SELECT a.*,
+r.get('/agencies', (req, res) => {
+  if (isManager(req)) return res.json(db.prepare('SELECT id, name, kind, commune, active FROM agencies WHERE id = ?').all(req.user.agency_id)); // la sienne seulement
+  res.json(db.prepare(`SELECT a.*,
   (SELECT COALESCE(SUM(total_fc),0) FROM sales x WHERE x.agency_id = a.id AND date(x.created_at) = date('now')) sales_today_fc,
   (SELECT COUNT(*) FROM shipments s WHERE s.agency_id = a.id AND s.status = 'disponible_agence') waiting
-  FROM agencies a ORDER BY a.name`).all()));
+  FROM agencies a ORDER BY a.name`).all());
+});
 r.post('/agencies', (req, res) => {
   const b = req.body;
   if (!b.name || !['agence', 'relais', 'franchise'].includes(b.kind)) fail(400, 'Nom et type obligatoires');
@@ -252,11 +313,23 @@ const photoUpload = multer({
   fileFilter: (_q, f, cb) => cb(null, /^image\/(jpeg|png|webp|heic|heif)$/.test(f.mimetype))
 });
 const dropPhoto = (name) => { if (name && /^[\w.-]+$/.test(name)) fs.unlink(path.join(PHOTO_DIR, name), () => {}); };
-const PRODUCT_COLS = 'p.id, p.name, p.category, p.price_fc, p.is_service, p.active, p.barcode, p.purchase_price_fc, p.photo_url, p.min_stock, p.description';
-r.get('/products', (_req, res) => res.json({
-  products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all(),
-  stock: db.prepare('SELECT * FROM stock').all()
-}));
+const PRODUCT_COLS = 'p.id, p.name, p.category, p.price_fc, p.is_service, p.active, p.barcode, p.purchase_price_fc, p.photo_url, p.min_stock, p.description, p.discount_pct, p.agency_id';
+r.get('/products', (req, res) => {
+  if (isManager(req)) {
+    const aid = req.user.agency_id; // le manager voit le catalogue de SON agence et le stock de SON agence
+    return res.json({
+      products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p WHERE p.agency_id IS NULL OR p.agency_id = ? ORDER BY p.category, p.name`).all(aid),
+      stock: db.prepare('SELECT * FROM stock WHERE agency_id = ?').all(aid), agency_id: aid
+    });
+  }
+  res.json({ products: db.prepare(`SELECT ${PRODUCT_COLS} FROM products p ORDER BY p.category, p.name`).all(), stock: db.prepare('SELECT * FROM stock').all() });
+});
+// Le manager modifie seulement les articles de SON agence (un article commun change le prix de toutes les agences).
+const managerOwns = (req, p) => {
+  if (isManager(req) && p.agency_id !== req.user.agency_id)
+    fail(403, p.agency_id ? 'Accès refusé : article d’une autre agence' : 'Accès refusé : article commun à toutes les agences, seul le propriétaire le modifie');
+};
+const pctTxt = (n) => `${String(Number(n || 0)).replace('.', ',')} %`;
 // Nom du produit trouvé en ligne (Open Food Facts, gratuit). Ne renvoie JAMAIS d'erreur : { found: false } au pire.
 r.get('/products/lookup/:code', limits.lookup, async (req, res) => {
   let code = null;
@@ -280,6 +353,11 @@ function productFields(b, partial) {
   if ('barcode' in b) out.barcode = cleanBarcode(b.barcode);
   if ('is_service' in b) out.is_service = b.is_service ? 1 : 0;
   if ('active' in b) out.active = b.active ? 1 : 0;
+  if ('discount_pct' in b) {
+    const v = Number(String(b.discount_pct ?? 0).replace(',', '.'));
+    if (!Number.isFinite(v) || v < 0 || v > 100) fail(400, 'Remise invalide : entre 0 et 100 %');
+    out.discount_pct = Math.round(v * 100) / 100;
+  }
   return out;
 }
 const barcodeTaken = (code, id = 0) => code && db.prepare('SELECT name FROM products WHERE barcode = ? AND id != ?').get(code, id);
@@ -291,16 +369,22 @@ r.post('/products', (req, res) => {
   const initial = int(b.initial_qty);
   if (initial < 0 || initial > 100000) fail(400, 'Stock initial invalide');
   const id = tx(() => {
-    const pid = db.prepare(`INSERT INTO products (name, category, price_fc, is_service, barcode, purchase_price_fc, min_stock, description)
-      VALUES (@name, @category, @price_fc, @is_service, @barcode, @purchase_price_fc, @min_stock, @description)`)
-      .run({ is_service: 0, barcode: null, purchase_price_fc: 0, min_stock: 5, description: null, ...f }).lastInsertRowid;
+    const own = isManager(req) ? req.user.agency_id : null;
+    if (own && int(b.agency_id) && int(b.agency_id) !== own) fail(403, 'Accès refusé : vous gérez le stock de votre agence seulement');
+    const pid = db.prepare(`INSERT INTO products (name, category, price_fc, is_service, barcode, purchase_price_fc, min_stock, description, discount_pct, agency_id)
+      VALUES (@name, @category, @price_fc, @is_service, @barcode, @purchase_price_fc, @min_stock, @description, @discount_pct, @agency_id)`)
+      .run({ is_service: 0, barcode: null, purchase_price_fc: 0, min_stock: 5, description: null, discount_pct: 0, ...f, agency_id: own }).lastInsertRowid;
+    const prod = { id: pid, name: f.name };
+    log(req.user, 'produit_creation', { product: prod, entity: 'product', entity_id: pid,
+      detail: `${f.name} · ${f.category} · prix ${fcTxt(f.price_fc)}${f.purchase_price_fc ? ` · achat ${fcTxt(f.purchase_price_fc)}` : ''} · remise ${pctTxt(f.discount_pct)}${own ? ' · article de l’agence' : ''}` });
     if (!f.is_service) {
       for (const a of db.prepare('SELECT id FROM agencies').all()) db.prepare('INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, 0)').run(a.id, pid);
       if (initial) {
-        // Le stock initial va dans l'agence de l'administrateur, ou l'agence choisie.
-        const aid = int(b.agency_id) || req.user.agency_id || db.prepare('SELECT id FROM agencies WHERE active = 1 ORDER BY id').get()?.id;
+        // Le stock initial va dans l'agence du manager, de l'administrateur, ou l'agence choisie.
+        const aid = own || int(b.agency_id) || req.user.agency_id || db.prepare('SELECT id FROM agencies WHERE active = 1 ORDER BY id').get()?.id;
         if (!db.prepare('SELECT 1 FROM agencies WHERE id = ?').get(aid)) fail(400, 'Choisissez l’agence du stock initial');
         db.prepare('UPDATE stock SET qty = ? WHERE agency_id = ? AND product_id = ?').run(initial, aid, pid);
+        log(req.user, 'stock_reception', { product: prod, entity: 'stock', agency_id: aid, detail: `Stock initial : 0 → ${initial} (+${initial})` });
       }
     }
     return pid;
@@ -309,16 +393,30 @@ r.post('/products', (req, res) => {
 });
 r.patch('/products/:id', (req, res) => {
   const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+  managerOwns(req, p);
   const f = productFields(req.body, true);
   const dup = barcodeTaken(f.barcode, p.id); if (dup) fail(409, `Ce code-barres est déjà utilisé par « ${dup.name} »`);
-  const keys = Object.keys(f).filter((k) => k !== 'is_service');
-  if (keys.length) db.prepare(`UPDATE products SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...f, id: p.id });
+  const keys = Object.keys(f).filter((k) => k !== 'is_service' && String(f[k] ?? '') !== String(p[k] ?? ''));
+  if (keys.length) tx(() => {
+    db.prepare(`UPDATE products SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...f, id: p.id });
+    const prod = { id: p.id, name: f.name || p.name };
+    const LBL = { name: 'nom', category: 'catégorie', purchase_price_fc: 'prix d’achat', min_stock: 'seuil d’alerte', description: 'description', barcode: 'code-barres', active: 'actif' };
+    if (keys.includes('price_fc')) log(req.user, 'prix', { product: prod, entity: 'product', entity_id: p.id, detail: `Prix de vente : ${fcTxt(p.price_fc)} → ${fcTxt(f.price_fc)}` });
+    if (keys.includes('discount_pct')) log(req.user, 'remise', { product: prod, entity: 'product', entity_id: p.id, detail: `Remise : ${pctTxt(p.discount_pct)} → ${pctTxt(f.discount_pct)}` });
+    const other = keys.filter((k) => LBL[k]);
+    if (other.length) log(req.user, 'produit_modification', { product: prod, entity: 'product', entity_id: p.id,
+      detail: other.map((k) => {
+        const v = (x) => (k === 'purchase_price_fc' ? fcTxt(x) : k === 'active' ? (x ? 'oui' : 'non') : (x ?? '—'));
+        return `${LBL[k]} : ${v(p[k])} → ${v(f[k])}`;
+      }).join(' · ') });
+  })();
   res.json({ ok: true });
 });
 // Photo : sert à reconnaître l'article dans le stock. Visible seulement par le personnel connecté, JAMAIS publiée en ligne.
 r.post('/products/:id/photo', photoUpload.single('photo'), (req, res) => {
   try {
     const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+    managerOwns(req, p);
     if (!req.file) fail(400, 'Choisissez une photo (JPEG, PNG, WebP ou HEIC)');
     const type = imageType(req.file.path);
     if (!type) fail(400, 'La photo doit être une image JPEG, PNG, WebP ou HEIC');
@@ -332,19 +430,31 @@ r.post('/products/:id/photo', photoUpload.single('photo'), (req, res) => {
 });
 r.delete('/products/:id/photo', (req, res) => {
   const p = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id) || fail(404, 'Article introuvable');
+  managerOwns(req, p);
   db.prepare('UPDATE products SET photo_url = NULL WHERE id = ?').run(p.id);
   dropPhoto(p.photo_url);
   res.json({ ok: true });
 });
 // Réception de marchandise dans une agence (+) ou correction (-).
 r.post('/stock', (req, res) => {
-  const { agency_id, product_id, delta } = req.body;
+  const { product_id, delta } = req.body;
+  const agency_id = Number(req.body.agency_id);
+  if (isManager(req) && agency_id !== req.user.agency_id) fail(403, 'Accès refusé : vous gérez le stock de votre agence seulement');
   if (!db.prepare('SELECT 1 FROM agencies WHERE id = ?').get(agency_id)) fail(400, 'Agence inconnue');
-  if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(product_id)) fail(400, 'Article inconnu');
+  const p = db.prepare('SELECT * FROM products WHERE id = ?').get(product_id) || fail(400, 'Article inconnu');
+  if (isManager(req) && p.agency_id && p.agency_id !== req.user.agency_id) fail(403, 'Accès refusé : article d’une autre agence');
   if (!Number.isInteger(Number(delta)) || Math.abs(Number(delta)) > 100000) fail(400, 'Quantité invalide');
-  db.prepare(`INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, ?)
-    ON CONFLICT(agency_id, product_id) DO UPDATE SET qty = qty + excluded.qty`).run(agency_id, product_id, int(delta));
-  res.json(db.prepare('SELECT * FROM stock WHERE agency_id = ? AND product_id = ?').get(agency_id, product_id));
+  const out = tx(() => {
+    const before = db.prepare('SELECT qty FROM stock WHERE agency_id = ? AND product_id = ?').get(agency_id, p.id)?.qty ?? 0;
+    db.prepare(`INSERT INTO stock (agency_id, product_id, qty) VALUES (?, ?, ?)
+      ON CONFLICT(agency_id, product_id) DO UPDATE SET qty = qty + excluded.qty`).run(agency_id, p.id, int(delta));
+    const row = db.prepare('SELECT * FROM stock WHERE agency_id = ? AND product_id = ?').get(agency_id, p.id);
+    const d = int(delta);
+    log(req.user, d >= 0 ? 'stock_reception' : 'stock_correction', { product: p, entity: 'stock', agency_id,
+      detail: `${d >= 0 ? 'Réception' : 'Correction'} : ${before} → ${row.qty} (${d >= 0 ? '+' : ''}${d})` });
+    return row;
+  })();
+  res.json(out);
 });
 
 // ----- Caisse du soir -----
@@ -389,6 +499,9 @@ export function closeCash(holderType, holderId, given, note, user) {
     const id = db.prepare(`INSERT INTO closings (holder_type, holder_id, day, expected_cash_fc, given_cash_fc, mobile_fc, gap_fc, note, validated_by, usd_received)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(holderType, holderId, today(), expected, given, mobile, given - expected, note || null, user.id, dollars).lastInsertRowid;
     db.prepare(`UPDATE cash SET closing_id = ? WHERE id IN (${rows.map(() => '?').join(',')})`).run(id, ...rows.map((x) => x.id));
+    const holder = holderType === 'agence' ? db.prepare('SELECT name FROM agencies WHERE id = ?').get(holderId)?.name : db.prepare('SELECT name FROM users WHERE id = ?').get(holderId)?.name;
+    log(user, 'cloture_caisse', { entity: 'closing', entity_id: id, agency_id: holderType === 'agence' ? holderId : null,
+      detail: `${holderType === 'agence' ? 'Agence' : 'Livreur'} ${holder || holderId} : attendu ${fcTxt(expected)}, remis ${fcTxt(given)}, écart ${fcTxt(given - expected)}${dollars ? `, dollars ${dollars} $` : ''}, Mobile Money ${fcTxt(mobile)}` });
     return db.prepare('SELECT * FROM closings WHERE id = ?').get(id);
   })();
 }
@@ -469,6 +582,9 @@ export function salesReport(period = 'today') {
   };
 }
 r.get('/report-sales', (req, res) => res.json(salesReport(req.query.period)));
+// Journal d'activité : propriétaire seulement (le manager est refusé plus haut).
+r.get('/journal', (req, res) => res.json({ ...searchJournal(req.query), actions: ACTIONS,
+  people: db.prepare("SELECT DISTINCT j.user_id id, j.user_name name, j.user_role role FROM journal j WHERE j.user_id IS NOT NULL ORDER BY j.user_name").all() }));
 r.get('/sales', (req, res) => res.json(searchSales(req.query)));
 // Preuve Mobile Money d'une vente (photo de la notification) : back-office seulement, jamais publique.
 r.get('/sales/:id/proof', (req, res) => sendProof(res, db.prepare('SELECT payment_proof FROM sales WHERE id = ?').get(req.params.id)));

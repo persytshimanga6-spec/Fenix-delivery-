@@ -20,6 +20,8 @@ import { heatmap, clientQuote } from './pricing.js';
 import driverRoutes from './routes/driver.js';
 import adminRoutes from './routes/admin.js';
 import agencyRoutes from './routes/agency.js';
+import { log as journal } from './journal.js';
+import bcrypt from 'bcryptjs';
 
 ensureBase();
 if (process.env.SEED_DEMO === '1') seedDemo();
@@ -172,8 +174,26 @@ api.get('/track/:tracking', limits.publicRead, (req, res) => {
 
 api.post('/login', ...limits.login, async (req, res) => {
   const { token, user } = await login(req.body.phone, req.body.password);
+  if (['admin', 'manager', 'agent'].includes(user.role)) journal(user, 'connexion', { entity: 'user', entity_id: user.id, detail: `${user.name} (${user.role})` });
   res.cookie('kc', token, cookieOptions());
   res.json({ user }); // jeton seulement dans le cookie httpOnly
+});
+// « Retour au mode administrateur » depuis la caisse d'un manager ou d'un vendeur.
+// Le code PIN seul ne suffit JAMAIS : il faut le téléphone + le mot de passe du PROPRIÉTAIRE (rôle admin), et le PIN s'il existe.
+api.post('/owner-switch', limits.sensitive, need('manager', 'agent', 'admin'), async (req, res) => {
+  const { phone, password, pin } = req.body || {};
+  if (!phone || !password) fail(403, 'Accès réservé au propriétaire : entrez son téléphone et son mot de passe');
+  let out;
+  try { out = await login(phone, password); } catch { fail(403, 'Accès réservé au propriétaire'); }
+  if (out.user.role !== 'admin') fail(403, 'Accès réservé au propriétaire');
+  const pinHash = setting('seller_pin_hash');
+  if (pinHash && !(await bcrypt.compare(String(pin || ''), pinHash))) fail(403, 'Code PIN incorrect');
+  const from = req.user;
+  if (from.id !== out.user.id) revoke(req.token); // la session du manager / vendeur se ferme sur cet appareil
+  journal(out.user, 'connexion_proprietaire', { entity: 'user', entity_id: out.user.id, agency_id: from.agency_id,
+    detail: from.id === out.user.id ? 'Depuis le mode vendeur' : `Depuis la session de ${from.name} (${from.role})` });
+  res.cookie('kc', out.token, cookieOptions());
+  res.json({ user: out.user });
 });
 api.post('/logout', (req, res) => { revoke(req.token); res.clearCookie('kc', { path: '/' }); res.json({ ok: true }); });
 api.get('/me', need(), (req, res) => res.json({ user: publicUser(req.user) }));
@@ -290,13 +310,13 @@ ${s.to_postal_code ? `<div>Quartier ${esc(s.to_quartier)} · <b>Code postal ${es
 
 app.use('/photos', need('admin', 'agent'), express.static(path.join(dataDir, 'photos')));
 // Photos des articles (caisse) : seulement pour le personnel connecté, jamais publiées en ligne ni mises en cache public.
-app.use('/product-photos', need('admin', 'agent'), express.static(path.join(dataDir, 'product-photos'), {
+app.use('/product-photos', need('admin', 'manager', 'agent'), express.static(path.join(dataDir, 'product-photos'), {
   setHeaders: (res) => res.setHeader('Cache-Control', 'private, max-age=3600')
 }));
 
 api.use('/driver', need('livreur'), driverRoutes);
-api.use('/admin', need('admin'), adminRoutes);
-api.use('/agency', need('agent', 'admin'), agencyRoutes);
+api.use('/admin', need('admin', 'manager'), adminRoutes); // le manager est limité à une liste de routes (voir routes/admin.js)
+api.use('/agency', need('agent', 'manager', 'admin'), agencyRoutes);
 
 api.use((_req, _res, next) => next(new HttpError(404, 'Introuvable')));
 // eslint-disable-next-line no-unused-vars

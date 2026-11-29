@@ -46,7 +46,7 @@
     <div class="row" style="gap:8px"><span class="brand" data-company>Fenix Delivery</span><span>·</span><span id="agencyName"></span><span id="sellerBadge" class="seller-badge hidden">Vendeur</span></div>
     <nav>
       <a href="#vente">Vente</a><a href="#envoi">Nouvel envoi</a><a href="#paiements">Paiements <span id="payCount" class="chip hidden" style="padding:1px 8px;font-size:11px"></span></a><a href="#retrait">Retrait</a><a href="#reception">Réception</a>
-      <a href="#boites">Boîtes postales</a><a href="#caisse">Caisse</a><a href="#" id="out">Déconnexion</a><a href="#" id="adminMode" class="hidden">Mode administrateur</a>
+      <a href="#boites">Boîtes postales</a><a href="#caisse">Caisse</a><a href="#" id="out">Déconnexion</a><a href="/admin/" id="backOffice" class="hidden">Back office</a><a href="#" id="adminMode" class="hidden">Mode administrateur</a>
     </nav>
   </div></header>
 
@@ -215,6 +215,15 @@
 <dialog id="pinDlg"><form id="pinForm" class="card stack" method="dialog">
   <h2 style="margin:0">Retour au mode administrateur</h2>
   <label class="f">Code PIN (4 chiffres)<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" required autocomplete="off" style="font-size:24px;letter-spacing:.3em"></label>
+  <div class="row"><button class="primary">Valider</button><button type="button" data-cancel>Annuler</button></div>
+</form></dialog>
+<dialog id="ownerDlg"><form id="ownerForm" class="card stack" method="dialog">
+  <h2 style="margin:0">Retour au mode administrateur</h2>
+  <p id="ownerErr" role="alert" style="margin:0;color:var(--bad);font-weight:700">Accès réservé au propriétaire</p>
+  <p class="tiny muted" style="margin:0">Le propriétaire entre son téléphone, son mot de passe et le code PIN. Le code PIN seul ne suffit pas.</p>
+  <label class="f">Téléphone du propriétaire<input name="phone" type="tel" autocomplete="off" required></label>
+  <label class="f">Mot de passe du propriétaire<input name="password" type="password" autocomplete="off" required></label>
+  <label class="f">Code PIN (4 chiffres)<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" autocomplete="off"></label>
   <div class="row"><button class="primary">Valider</button><button type="button" data-cancel>Annuler</button></div>
 </form></dialog>
 <script src="/vendor/html5-qrcode/html5-qrcode.min.js"></script>

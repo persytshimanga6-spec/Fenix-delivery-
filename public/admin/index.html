@@ -16,8 +16,9 @@
 </div></div>
 
 <div id="app" class="sidebar-layout hidden">
-  <nav class="sidebar stack" style="gap:4px" aria-label="Menu">
+  <nav class="sidebar stack noprint" style="gap:4px" aria-label="Menu">
     <span class="brand" data-company>Fenix Delivery</span>
+    <span class="tiny muted mono" id="who" style="margin:0 10px 6px"></span>
     <button data-go="dashboard">Tableau de bord</button>
     <button data-go="colis">Colis</button>
     <button data-go="paiements">Paiements à confirmer</button>
@@ -32,8 +33,10 @@
     <button data-go="rapports">Rapports caisse</button>
     <button data-go="tarifs">Tarifs et réglages</button>
     <button data-go="sms">Notifications</button>
+    <button data-go="journal">Journal</button>
     <button data-go="compte">Mon compte</button>
-    <a class="btn" href="/agence/" style="margin-top:12px">Ouvrir la caisse d'agence</a>
+    <button data-go="administrative">Administrative</button>
+    <a class="btn" id="openPos" href="/agence/" style="margin-top:12px">Ouvrir la caisse d'agence</a>
     <button id="sellerBtn" type="button" class="blue" style="justify-content:center;border:1px solid var(--orange)">Mode vendeur</button>
     <p id="sellerHelp" class="tiny muted hidden" style="margin:0 10px">Définissez d'abord un code PIN (Tarifs et réglages).</p>
     <button id="out">Déconnexion</button>

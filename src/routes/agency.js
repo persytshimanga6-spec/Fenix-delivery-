@@ -6,6 +6,7 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
+import { log as journal, fcTxt } from '../journal.js';
 import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType, usdCheckout, mixCheckout } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
@@ -28,9 +29,9 @@ export function sendProof(res, sale) {
 
 const r = express.Router();
 
-// L'agent travaille dans son agence ; l'administrateur choisit l'agence (?agency_id=).
+// L'agent et le manager travaillent dans LEUR agence ; l'administrateur choisit l'agence (?agency_id=).
 r.use((req, _res, next) => {
-  const id = req.user.role === 'agent' ? req.user.agency_id : Number(req.query.agency_id || req.body?.agency_id);
+  const id = ['agent', 'manager'].includes(req.user.role) ? req.user.agency_id : Number(req.query.agency_id || req.body?.agency_id);
   const a = db.prepare('SELECT * FROM agencies WHERE id = ? AND active = 1').get(id);
   if (!a) return next(Object.assign(new Error('Agence introuvable : choisissez une agence'), { status: 400 }));
   req.agency = a;
@@ -41,8 +42,8 @@ r.get('/info', (req, res) => {
   const a = req.agency;
   res.json({
     agency: a,
-    products: db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = ?
-      WHERE p.active = 1 ORDER BY p.category, p.name`).all(a.id),
+    products: db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = @a
+      WHERE p.active = 1 AND (p.agency_id IS NULL OR p.agency_id = @a) ORDER BY p.category, p.name`).all({ a: a.id }),
     waiting: db.prepare(`SELECT tracking, recipient_name, recipient_phone, cod_amount_fc, price_fc, pay_method, shipping_paid, created_at
       FROM shipments WHERE pickup_agency_id = ? AND status = 'disponible_agence' ORDER BY id`).all(a.id)
       .map((s) => ({ ...s, due: amountDue(s).total })),
@@ -88,12 +89,13 @@ r.get('/shipments/:t', (req, res) => {
 r.get('/products/barcode/:code', (req, res) => {
   const code = cleanBarcode(req.params.code);
   const p = db.prepare(`SELECT p.*, st.qty FROM products p LEFT JOIN stock st ON st.product_id = p.id AND st.agency_id = ?
-    WHERE p.barcode = ? AND p.active = 1`).get(req.agency.id, code);
+    WHERE p.barcode = ? AND p.active = 1 AND (p.agency_id IS NULL OR p.agency_id = ?)`).get(req.agency.id, code, req.agency.id);
   if (!p) fail(404, 'Produit introuvable — vérifiez le code ou ajoutez le produit');
   res.json(p);
 });
 
-// Vente d'articles et de services : tout passe par l'écran d'encaissement (remise % par ligne, montant reçu, monnaie).
+// Vente d'articles et de services : tout passe par l'écran d'encaissement (montant reçu, monnaie).
+// La remise % vient de la fiche du produit (réglée par le propriétaire ou le manager) : le vendeur ne la choisit pas.
 // Paiement Mobile Money : la photo de la notification est OBLIGATOIRE (règle de l'entreprise), même si l'écran est contourné.
 r.post('/sales', proofUpload.single('proof'), (req, res) => {
   const file = req.file;
@@ -120,17 +122,23 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
     }
     let subtotal = 0, discount = 0;
     const lines = items.map((i) => {
-      const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(i.product_id) || fail(400, 'Article inconnu');
+      const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1 AND (agency_id IS NULL OR agency_id = ?)').get(i.product_id, req.agency.id) || fail(400, 'Article inconnu');
       const qty = Math.round(Number(i.qty));
+      const ppct = Number(p.discount_pct) || 0;
+      // Une remise envoyée par la caisse qui n'est pas celle du produit est refusée (écran contourné, ancienne version…).
+      if (i.discount_pct !== undefined && i.discount_pct !== null && i.discount_pct !== '' && Math.abs(Number(String(i.discount_pct).replace(',', '.')) - ppct) > 0.001)
+        fail(400, `Remise non autorisée pour « ${p.name} » : la remise est réglée sur le produit (${String(ppct).replace('.', ',')} %)`);
+      let before = null;
       if (!p.is_service) {
         // Le stock baisse dans la même transaction que la vente : si une ligne échoue, rien n'est enregistré.
         const st = db.prepare('SELECT qty FROM stock WHERE agency_id = ? AND product_id = ?').get(req.agency.id, p.id);
         if (!st || st.qty < qty) fail(409, `Stock insuffisant : ${p.name}`);
+        before = st.qty;
         db.prepare('UPDATE stock SET qty = qty - ? WHERE agency_id = ? AND product_id = ?').run(qty, req.agency.id, p.id);
       }
-      const l = priceLine({ qty, price: p.price_fc, pct: i.discount_pct, name: p.name }); // le vendeur choisit le %
+      const l = priceLine({ qty, price: p.price_fc, pct: ppct, name: p.name }); // % du produit
       subtotal += l.gross; discount += l.discount;
-      return { p, qty, ...l };
+      return { p, qty, before, ...l };
     });
     const usd = req.body.pay_method === 'usd', mix = req.body.pay_method === 'mix';
     const total = subtotal - discount;
@@ -168,6 +176,16 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
       // L'argent gardé par l'agence = le total (la monnaie rendue ne reste pas dans la caisse).
       db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', ?, ?)`)
         .run(req.agency.id, sid, req.body.pay_method, c.total);
+    }
+    // Journal : la vente et chaque baisse de stock (avant → après).
+    const PAY = { cash: 'espèces', usd: 'dollars', mix: 'mixte ($ + FC)', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'carte' };
+    journal(req.user, 'vente', { entity: 'sale', entity_id: sid, agency_id: req.agency.id,
+      product: lines.length === 1 ? lines[0].p : null,
+      detail: `Reçu ${receiptNo(sid)} · ${lines.map((l) => `${l.qty} × ${l.p.name} à ${fcTxt(l.p.price_fc)}${l.discount ? ` (remise ${String(l.pct).replace('.', ',')} % = −${fcTxt(l.discount)})` : ''}`).join(', ')}`
+        + ` · total ${fcTxt(c.total)} · ${PAY[req.body.pay_method] || req.body.pay_method}` });
+    for (const l of lines) if (l.before !== null) {
+      journal(req.user, 'stock_vente', { product: l.p, entity: 'sale', entity_id: sid, agency_id: req.agency.id,
+        detail: `Vente reçu ${receiptNo(sid)} : ${l.before} → ${l.before - l.qty} (−${l.qty})` });
     }
     let proof = null;
     if (file && mobile) { // photo rangée sous le numéro de la vente

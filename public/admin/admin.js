@@ -17,6 +17,12 @@ const driverOptions = (sel) => `<option value="">Choisir un livreur</option>` + 
 const AGENCY_KIND = { agence: 'Agence', relais: 'Point relais', franchise: 'Franchise' };
 
 const KIND = { salarie: 'Salarié', independant: 'Indépendant' };
+// Qui est connecté : le propriétaire (admin) voit tout ; le manager (gérant d'agence) voit seulement son côté.
+let ME = { role: 'admin' };
+const isMgr = () => ME.role === 'manager';
+const MANAGER_PAGES = ['articles', 'equipe', 'commercants', 'administrative'];
+const ROLE_FR = { admin: 'Propriétaire', manager: 'Manager', agent: 'Vendeur (agent)', livreur: 'Livreur', commercant: 'Commerçant' };
+const pctFr = (n) => `${String(Number(n || 0)).replace('.', ',')} %`;
 
 // ---------------- Caisse au comptoir : tableau de bord et fiche produit ----------------
 let openNewProduct = false;
@@ -75,7 +81,9 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
     <div class="two">${product ? `<div class="f small muted" style="align-self:end">Stock : géré dans « Stock par agence ».</div>`
       : `<label class="f">Stock initial<input name="initial_qty" type="number" min="0" inputmode="numeric" value="0"></label>`}
       <label class="f">Seuil d'alerte<input name="min_stock" type="number" min="0" inputmode="numeric" value="${esc(p.min_stock ?? 5)}"></label></div>
-    ${product || ags.length < 2 ? '' : `<label class="f">Agence du stock initial<select name="agency_id">${ags.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`}
+    <label class="f">Remise %<input name="discount_pct" id="pfPct" type="text" inputmode="decimal" pattern="[0-9]{1,3}([.,][0-9]{1,2})?" value="${esc(String(p.discount_pct ?? 0).replace('.', ','))}" placeholder="0">
+      <span class="tiny muted">Appliquée automatiquement à la caisse (ex. 0,5). 0 = pas de remise. Le vendeur ne peut pas la changer.</span></label>
+    ${product || ags.length < 2 || isMgr() ? '' : `<label class="f">Agence du stock initial<select name="agency_id">${ags.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`}
     <label class="f">Description<textarea name="description" rows="3">${esc(p.description || '')}</textarea></label>
     <label class="row small"><input type="checkbox" name="is_service" ${p.is_service ? 'checked' : ''} ${product ? 'disabled' : ''}> C'est un service (pas de stock)</label>
     <button class="primary big">Enregistrer le produit</button>
@@ -131,7 +139,8 @@ function productForm({ product = null, ags = [], barcode = '', products = [] }) 
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     const body = { name: f.name, category: f.category, price_fc: Number(f.price_fc), purchase_price_fc: Number(f.purchase_price_fc || 0),
-      min_stock: Number(f.min_stock || 0), description: f.description, barcode: f.barcode || null };
+      min_stock: Number(f.min_stock || 0), description: f.description, barcode: f.barcode || null,
+      discount_pct: Number(String(f.discount_pct || '0').replace(',', '.')) };
     let id = p.id;
     if (product) await api(`/api/admin/products/${id}`, { method: 'PATCH', body });
     else id = (await api('/api/admin/products', { method: 'POST', body: { ...body, is_service: !!f.is_service, initial_qty: Number(f.initial_qty || 0), agency_id: f.agency_id ? Number(f.agency_id) : undefined } })).id;
@@ -254,11 +263,11 @@ const pages = {
       <form id="add" class="card stack">
         <h2 style="margin:0">Ajouter un membre</h2>
         <div class="grid" style="align-items:end">
-          <label class="f">Rôle<select name="role" id="addRole"><option value="livreur">Livreur</option><option value="agent">Agent d'agence</option><option value="admin">Administrateur</option></select></label>
+          <label class="f">Rôle<select name="role" id="addRole"><option value="livreur">Livreur</option><option value="agent">Vendeur (agent d'agence)</option>${isMgr() ? '' : '<option value="manager">Manager (gérant d’agence)</option><option value="admin">Administrateur</option>'}</select></label>
           <label class="f">Téléphone<input name="phone" type="tel" required></label>
           <label class="f">Mot de passe<input name="password" minlength="8" maxlength="72" required></label>
           <label class="f staff">Nom<input name="name"></label>
-          <label class="f staff">Agence (agent)<select name="agency_id"><option value="">—</option>${agencies.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+          <label class="f staff">Agence (vendeur ou manager)<select name="agency_id" ${isMgr() ? 'disabled' : ''}>${isMgr() ? '' : '<option value="">—</option>'}${agencies.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
         </div>
         <div class="grid driver" style="align-items:end">
           <label class="f">Nom<input name="last_name"></label><label class="f">Post-nom<input name="post_name"></label><label class="f">Prénom<input name="first_name"></label>
@@ -275,11 +284,11 @@ const pages = {
       </form>
 
       <div class="card scroll"><table><thead><tr><th>Nom</th><th>Rôle</th><th>Téléphone</th><th>Secteur / agence</th><th>Permis</th><th>Expérience</th><th>État</th><th></th></tr></thead><tbody>
-      ${users.map((u) => `<tr><td>${esc(u.name)}${u.role === 'livreur' ? `<div><select data-kind="${u.id}" class="small" style="padding:2px 6px;margin-top:4px">
-          <option value="salarie" ${u.driver_kind !== 'independant' ? 'selected' : ''}>Salarié</option><option value="independant" ${u.driver_kind === 'independant' ? 'selected' : ''}>Indépendant</option></select></div>` : ''}</td><td>${esc(u.role)}</td><td>${esc(u.phone)}</td><td>${esc(u.zone || u.agency_name || '—')}</td>
+      ${users.map((u) => `<tr><td>${esc(u.name)}${u.role === 'livreur' && !isMgr() ? `<div><select data-kind="${u.id}" class="small" style="padding:2px 6px;margin-top:4px">
+          <option value="salarie" ${u.driver_kind !== 'independant' ? 'selected' : ''}>Salarié</option><option value="independant" ${u.driver_kind === 'independant' ? 'selected' : ''}>Indépendant</option></select></div>` : ''}</td><td>${esc(ROLE_FR[u.role] || u.role)}</td><td>${esc(u.phone)}</td><td>${esc(u.zone || u.agency_name || '—')}</td>
         <td>${esc(u.license_no || '—')}</td><td>${u.experience_years == null ? '—' : u.experience_years >= 5 ? '5 ans ou plus' : `${u.experience_years} ans`}</td>
         <td>${u.application_status === 'refuse' ? badge('suspendu', 'Refusé') : u.active ? badge('actif', 'Actif') : badge('suspendu', 'Désactivé')}</td>
-        <td class="row" style="gap:6px">${u.application_status === 'refuse' ? '' : `<button data-toggle="${u.id}" data-active="${u.active}">${u.active ? 'Désactiver' : 'Réactiver'}</button>`}<button data-pass="${u.id}">Nouveau mot de passe</button></td></tr>`).join('')}
+        <td class="row" style="gap:6px">${u.application_status === 'refuse' || (isMgr() && u.role !== 'agent') ? '' : `<button data-toggle="${u.id}" data-active="${u.active}">${u.active ? (isMgr() ? 'Bloquer' : 'Désactiver') : (isMgr() ? 'Débloquer' : 'Réactiver')}</button>`}${isMgr() ? '' : `<button data-pass="${u.id}">Nouveau mot de passe</button>`}</td></tr>`).join('')}
       </tbody></table></div></div>`;
     const role = () => $('#addRole').value;
     const sync = () => {
@@ -295,7 +304,7 @@ const pages = {
     $('#add').onsubmit = run(async (e) => {
       e.preventDefault();
       const f = Object.fromEntries(new FormData(e.target));
-      await api('/api/admin/users', { method: 'POST', body: { ...f, agency_id: f.agency_id ? Number(f.agency_id) : null } });
+      await api('/api/admin/users', { method: 'POST', body: { ...f, agency_id: isMgr() ? ME.agency_id : f.agency_id ? Number(f.agency_id) : null } });
       toast('Compte créé'); pages.equipe();
     });
     view.onclick = run(async (e) => {
@@ -316,15 +325,53 @@ const pages = {
     });
   },
 
+  // ---------------- Administrative (manager : refusé par le serveur) ----------------
+  async administrative() {
+    let msg = '';
+    try { await api('/api/admin/rates'); return go('tarifs'); } catch (e) { msg = e.message; }
+    view.innerHTML = `<div class="stack"><h1>Administrative</h1><div class="card stack" role="alert" id="adm403" style="border:1px solid var(--orange)">
+      <h2 style="margin:0">Accès refusé (403)</h2><p style="margin:0">${esc(msg || 'Accès refusé')}</p>
+      <p class="small muted" style="margin:0">Tarifs, numéros Mobile Money, taux du dollar, code PIN, reversements, caisse du soir, rapports de toutes les agences, notifications et journal : réservés au propriétaire.</p></div></div>`;
+  },
+
+  // ---------------- Journal d'activité (propriétaire seulement) ----------------
+  async journal(state = {}) {
+    const qs = new URLSearchParams(Object.entries(state).filter(([, v]) => v !== '' && v != null)).toString();
+    const j = await api(`/api/admin/journal${qs ? '?' + qs : ''}`);
+    const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+    view.innerHTML = `<div class="stack"><div class="spread"><h1>Journal d'activité</h1><button type="button" class="primary noprint" id="jPrint">Imprimer</button></div>
+      <p class="small muted" style="margin:0">Tout ce qui se passe : ventes, stock, prix, remises, comptes, connexions, clôtures de caisse. Rien ne peut être modifié ni effacé.</p>
+      <form id="jF" class="card grid noprint" style="align-items:end">
+        <label class="f">Du<input type="date" name="from" value="${esc(state.from || '')}"></label>
+        <label class="f">Au<input type="date" name="to" value="${esc(state.to || '')}"></label>
+        <label class="f">Personne<select name="user">${opt('', 'Tout le monde', state.user)}${j.people.map((p) => opt(p.id, `${p.name} (${ROLE_FR[p.role] || p.role})`, state.user)).join('')}</select></label>
+        <label class="f">Action<select name="action">${opt('', 'Toutes', state.action)}${Object.entries(j.actions).map(([k, l]) => opt(k, l, state.action)).join('')}</select></label>
+        <label class="f">Produit<input name="product" value="${esc(state.product || '')}" placeholder="Nom du produit"></label>
+        <label class="f">Recherche<input name="q" value="${esc(state.q || '')}" placeholder="N° de reçu, nom…"></label>
+        <button class="blue">Chercher</button><button type="button" id="jReset">Effacer les filtres</button>
+      </form>
+      <div class="card scroll"><p class="small muted" style="margin:0 0 8px" id="jCount">${j.total} entrée${j.total > 1 ? 's' : ''}${j.pages > 1 ? ` · page ${j.page} / ${j.pages}` : ''}</p>
+      <table id="jTable"><thead><tr><th>Date et heure</th><th>Qui</th><th>Action</th><th>Produit</th><th>Détail</th><th>Agence</th></tr></thead><tbody>
+      ${j.rows.map((x) => `<tr><td class="mono small">${esc(new Date(x.at.replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</td><td>${esc(x.user_name || '—')}<div class="tiny muted">${esc(ROLE_FR[x.user_role] || x.user_role || '')}</div></td>
+        <td><strong>${esc(x.action_label)}</strong></td><td>${esc(x.product_name || '—')}</td><td class="small">${esc(x.detail || '')}</td><td class="small">${esc(x.agency_name || '—')}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="muted">Aucune entrée.</td></tr>'}
+      </tbody></table>
+      ${j.pages > 1 ? `<div class="row noprint" style="margin-top:10px">${j.page > 1 ? '<button type="button" data-jp="-1">← Plus récent</button>' : ''}${j.page < j.pages ? '<button type="button" data-jp="1">Plus ancien →</button>' : ''}</div>` : ''}</div></div>`;
+    $('#jPrint').onclick = () => window.print();
+    $('#jF').onsubmit = run(async (e) => { e.preventDefault(); await pages.journal(Object.fromEntries(new FormData(e.target))); });
+    $('#jReset').onclick = () => pages.journal();
+    view.onclick = run(async (e) => { const b = e.target.closest('[data-jp]'); if (b) await pages.journal({ ...state, page: j.page + Number(b.dataset.jp) }); });
+  },
+
   // ---------------- Commerçants ----------------
   async commercants() {
     const ms = await api('/api/admin/merchants');
     view.innerHTML = `<div class="stack"><h1>Commerçants</h1><div class="card scroll"><table><thead><tr><th>Commerce</th><th>Contact</th><th>Ramassage</th><th>Volume</th><th>Envois</th><th>Livraisons à facturer</th><th>Statut</th><th></th></tr></thead><tbody>
       ${ms.map((m) => `<tr><td><strong>${esc(m.name)}</strong><div class="tiny muted">${esc(m.kind || '')}</div></td><td>${esc(m.contact_name)}<div class="tiny muted">${esc(m.phone)}</div></td>
         <td>${esc(m.commune)}<div class="tiny muted">${esc(m.landmark || '')}</div></td><td>${esc(m.volume || '—')}/jour</td><td>${m.shipments}</td>
-        <td>${fc(m.unpaid_fc)}${m.unpaid_fc ? ` <button data-settle="${m.id}">Payé</button>` : ''}</td>
+        <td>${isMgr() ? '<span class="tiny muted">propriétaire</span>' : `${fc(m.unpaid_fc)}${m.unpaid_fc ? ` <button data-settle="${m.id}">Payé</button>` : ''}`}</td>
         <td>${badge(m.status, m.status.replace('_', ' '))}</td>
-        <td class="row" style="gap:6px">${m.status !== 'actif' ? `<button class="primary" data-st="${m.id}" data-v="actif">Valider</button>` : `<button class="danger" data-st="${m.id}" data-v="suspendu">Suspendre</button>`}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun commerçant</td></tr>'}
+        <td class="row" style="gap:6px">${m.status !== 'actif' ? `<button class="primary" data-st="${m.id}" data-v="actif">Valider</button>` : isMgr() ? '' : `<button class="danger" data-st="${m.id}" data-v="suspendu">Suspendre</button>`}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun commerçant</td></tr>'}
       </tbody></table></div></div>`;
     view.onclick = run(async (e) => {
       const b = e.target.closest('[data-st]');
@@ -435,11 +482,12 @@ const pages = {
         <div id="pList" class="stack" style="gap:0"></div>
       </div>
       <div class="card scroll"><h2>Stock par agence</h2><p class="small muted" style="margin:0 0 8px">Réception de marchandise (+) ou correction (−), prix de vente, retirer un article.</p>
-      <table><thead><tr><th>Article</th><th>Catégorie</th><th>Prix</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
+      <table><thead><tr><th>Article</th><th>Catégorie</th><th>Prix</th><th>Remise</th>${ags.map((a) => `<th>${esc(a.name)}</th>`).join('')}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr class="${p.active ? '' : 'muted'}"><td>${esc(p.name)}</td><td>${esc(p.category)}</td>
-        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px" aria-label="Prix de ${esc(p.name)}"></td>
+        <td><input type="number" value="${p.price_fc}" data-price="${p.id}" style="width:110px" aria-label="Prix de ${esc(p.name)}" ${isMgr() && !p.agency_id ? 'disabled title="Article commun : prix réglé par le propriétaire"' : ''}></td>
+        <td class="mono small">${p.discount_pct ? pctFr(p.discount_pct) : '—'}</td>
         ${ags.map((a) => `<td>${p.is_service ? '<span class="tiny muted">service</span>' : `${qty(a.id, p.id)} <button data-stock="${a.id}:${p.id}" style="height:32px;padding:0 10px">+/−</button>`}</td>`).join('')}
-        <td><button data-prod="${p.id}" data-v="${p.active ? 0 : 1}">${p.active ? 'Retirer' : 'Remettre'}</button></td></tr>`).join('')}
+        <td>${isMgr() && !p.agency_id ? '<span class="tiny muted">commun</span>' : `<button data-prod="${p.id}" data-v="${p.active ? 0 : 1}">${p.active ? 'Retirer' : 'Remettre'}</button>`}</td></tr>`).join('')}
       </tbody></table></div></div>`;
     const BADGE = { ok: '<span class="badge b-ok">En stock</span>', bas: '<span class="badge b-warn">Stock bas</span>', rupture: '<span class="badge b-bad">Rupture</span>', service: '<span class="badge">Service</span>' };
     const renderList = () => {
@@ -469,7 +517,11 @@ const pages = {
     });
     view.onclick = run(async (e) => {
       const ed = e.target.closest('[data-edit]');
-      if (ed) return productForm({ product: products.find((p) => p.id === Number(ed.dataset.edit)), ags: active, products });
+      if (ed) {
+        const pr = products.find((p) => p.id === Number(ed.dataset.edit));
+        if (isMgr() && !pr.agency_id) return toast('Article commun à toutes les agences : seul le propriétaire le modifie. Vous gérez son stock dans « Stock par agence ».');
+        return productForm({ product: pr, ags: active, products });
+      }
       const s = e.target.closest('[data-stock]');
       if (s) {
         const [a, p] = s.dataset.stock.split(':').map(Number);
@@ -732,7 +784,8 @@ $('#dlgBody').addEventListener('click', run(async (e) => {
 }));
 
 const go = run(async (name) => {
-  if (!pages[name]) name = 'dashboard';
+  if (!pages[name]) name = isMgr() ? 'articles' : 'dashboard';
+  if (isMgr() && !MANAGER_PAGES.includes(name)) name = 'administrative';
   $$('.sidebar [data-go]').forEach((b) => (b.dataset.go === name ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   view.onclick = null; view.onchange = null;
   history.replaceState(null, '', '#' + name);
@@ -760,4 +813,18 @@ $('#sellerBtn').onclick = run(async () => {
     <button class="primary" type="button" id="sellGo">Passer en mode vendeur</button>`);
   $('#sellGo').onclick = () => startSeller(Number($('#sellAg').value));
 });
-requireLogin(['admin'], () => { refreshSeller().catch(() => {}); go(location.hash.slice(1) || 'dashboard'); });
+requireLogin(['admin', 'manager'], (u) => {
+  ME = u;
+  if (isMgr()) {
+    // Le manager voit seulement son côté. « Administrative » est visible, mais le serveur refuse l'accès (403).
+    $$('.sidebar [data-go]').forEach((b) => b.classList.toggle('hidden', !MANAGER_PAGES.includes(b.dataset.go)));
+    $('#sellerBtn').classList.add('hidden'); $('#sellerHelp').classList.add('hidden');
+    $('[data-go="equipe"]').textContent = 'Livreurs et vendeurs'; $('[data-go="articles"]').textContent = 'Produits et stock';
+    $('#openPos').textContent = 'Caisse d’agence';
+    $('#who').textContent = `Manager · ${u.name}`;
+    return go(location.hash.slice(1) || 'articles');
+  }
+  $('[data-go="administrative"]').classList.add('hidden');
+  $('#who').textContent = `Propriétaire · ${u.name}`;
+  refreshSeller().catch(() => {}); go(location.hash.slice(1) || 'dashboard');
+});

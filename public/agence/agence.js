@@ -80,11 +80,10 @@ document.addEventListener('click', (e) => {
   renderCart();
 });
 
-// Écran d'encaissement : remise en % par ligne (décidée par le vendeur), total, moyen de paiement, montant reçu, monnaie.
+// Écran d'encaissement : remise en % réglée sur chaque produit (le vendeur ne la change pas), total, moyen de paiement, montant reçu, monnaie.
 const dlg = $('#payDlg');
 const num = (v) => Math.max(0, Math.round(Number(v) || 0));
 let receivedTouched = false;
-const pcts = new Map(); // % de remise par article, gardé tant que la vente n'est pas encaissée
 const MOBILE = ['mpesa', 'orange', 'airtel'];
 let proofBlob = null; // photo de la notification Mobile Money (règle de l'entreprise : obligatoire)
 // Photo réduite avant l'envoi (comme une photo de produit) : JPEG, 1600 px maximum, environ 5 Mo au plus.
@@ -116,11 +115,9 @@ $('#proofX').onclick = (e) => { e.preventDefault(); e.stopPropagation(); proofBl
 // Même calcul que le serveur : remise (FC) = quantité × prix × % ÷ 100, arrondie au franc.
 function lineCalc(id) {
   const p = product(id), qty = cart.get(id) || 0, gross = qty * p.price_fc;
-  const raw = pcts.get(id) ?? '', pct = raw === '' ? 0 : Number(raw);
-  const err = !Number.isFinite(pct) || pct < 0 ? `Remise invalide pour « ${p.name} »`
-    : pct > 100 ? `Remise de ${pct} % impossible pour « ${p.name} » : maximum 100 %` : '';
-  const discount = err ? 0 : Math.round((gross * pct) / 100);
-  return { p, qty, gross, pct, discount, net: gross - discount, err };
+  const pct = Number(p.discount_pct) || 0; // remise du produit (back office)
+  const discount = Math.round((gross * pct) / 100);
+  return { p, qty, gross, pct, discount, net: gross - discount, err: '' };
 }
 function payState() {
   const lines = [...cart.keys()].map(lineCalc);
@@ -160,9 +157,8 @@ function renderPay() {
   $('#payDiscTotal').textContent = st.discount ? `− ${fc(st.discount)}` : fc(0);
   for (const l of st.lines) {
     const row = $(`[data-line="${l.p.id}"]`); if (!row) continue;
-    $('[data-disc]', row).textContent = l.discount ? `Remise ${l.pct} % : − ${fc(l.discount)}` : 'Pas de remise';
+    $('[data-disc]', row).textContent = l.discount ? `Remise ${String(l.pct).replace('.', ',')} % : − ${fc(l.discount)}` : 'Pas de remise';
     $('[data-net]', row).textContent = fc(l.net);
-    $('[data-pct]', row).classList.toggle('bad', !!l.err);
   }
   $('#payChange').textContent = fc(Math.max(0, st.change));
   $('#payChange').classList.toggle('bad', !!st.err && st.received < st.total);
@@ -204,11 +200,10 @@ function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
   if (!saleKey) saleKey = newKey(); // une clé par encaissement : un 2e envoi ne crée pas une 2e vente
   if (!payOpenForCart) { $('#mixUsd').value = ''; $('#mixFc').value = ''; }
-  if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; $('#usdRate').value = info.usd_rate_fc || ''; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
+  if (!payOpenForCart) { salePay = 'cash'; $('#usdRate').value = info.usd_rate_fc || ''; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
     return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
       <div class="tiny" data-disc></div></span>
-      <label class="f tiny" style="width:84px;gap:2px">Remise %<input data-pct="${id}" type="number" min="0" max="100" step="1" inputmode="decimal" value="${esc(pcts.get(id) ?? '')}" placeholder="0" style="height:38px"></label>
       <strong data-net style="min-width:84px;text-align:right"></strong></div>`; }).join('');
   $('#payReceived').value = ''; receivedTouched = false;
   pills($('#payMethod'), POS_PAY, salePay, setPay);
@@ -220,12 +215,6 @@ function openPay() {
 $('#checkout').onclick = openPay;
 // « Scanner un autre article » : retour à la vente, panier gardé ; le prochain scan rouvre le paiement.
 $('#payMore').onclick = () => { dlg.close(); $('#codeIn').focus(); };
-$('#payLines').addEventListener('input', (e) => {
-  const i = e.target.closest('[data-pct]'); if (!i) return;
-  pcts.set(Number(i.dataset.pct), i.value.trim());
-  if (salePay !== 'cash' && !receivedTouched) $('#payReceived').value = Math.max(0, payState().total);
-  renderPay();
-});
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
 $('#payPhone').oninput = () => renderPay();
 $('#usdRate').oninput = () => renderPay();
@@ -242,14 +231,14 @@ $('#payForm').onsubmit = run(async (e) => {
     const body = { pay_method: salePay, amount_received_fc: st.received, client_key: saleKey,
       ...(st.isUsd ? { usd_rate_fc: st.rate, received_usd: st.receivedUsd } : {}),
       ...(st.isMix ? { usd_rate_fc: st.rate, received_usd: st.mixUsd, received_fc: st.mixFc } : {}), payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
-      items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) };
+      items: [...cart].map(([product_id, qty]) => ({ product_id, qty })) }; // la remise vient du produit, côté serveur
     let s;
     if (mobile) {
       const fd = new FormData(); fd.append('data', JSON.stringify(body)); fd.append('proof', proofBlob, 'notification.jpg');
       s = await A('/sales', { method: 'POST', form: fd });
     } else s = await A('/sales', { method: 'POST', body });
     dlg.close();
-    cart.clear(); pcts.clear(); proofBlob = null; payOpenForCart = false; saleKey = null;
+    cart.clear(); proofBlob = null; payOpenForCart = false; saleKey = null;
     showReceipt(s); // le reçu remplace tout de suite l'écran de paiement
     renderCart();
     load().then(() => { renderCatalog(); renderCart(); }).catch(() => {});
@@ -434,15 +423,34 @@ if (seller) {
   $$('header nav a').forEach((a) => a.classList.toggle('hidden', !['#vente', '#'].includes(a.getAttribute('href')) || a.id === 'out'));
   $('#adminMode').classList.remove('hidden'); $('#sellerBadge').classList.remove('hidden');
 }
-$('#adminMode').onclick = (e) => { e.preventDefault(); $('#pinForm').reset(); $('#pinDlg').showModal(); $('[name=pin]', $('#pinForm')).focus(); };
+// Manager et vendeur voient « Mode administrateur », mais l'accès est réservé au propriétaire :
+// le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
+let me = null;
+$('#adminMode').onclick = (e) => {
+  e.preventDefault();
+  if (me?.role === 'admin') { $('#pinForm').reset(); $('#pinDlg').showModal(); $('[name=pin]', $('#pinForm')).focus(); return; }
+  $('#ownerForm').reset(); $('#ownerErr').textContent = 'Accès réservé au propriétaire'; $('#ownerDlg').showModal();
+};
 $('#pinDlg').addEventListener('click', (e) => { if (e.target.closest('[data-cancel]')) $('#pinDlg').close(); });
+$('#ownerDlg').addEventListener('click', (e) => { if (e.target.closest('[data-cancel]')) $('#ownerDlg').close(); });
+$('#ownerForm').onsubmit = run(async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try { await api('/api/owner-switch', { method: 'POST', body: f }); }
+  catch (err) { $('#ownerErr').textContent = err.message; throw err; }
+  try { localStorage.removeItem(SELLER_KEY); } catch { /* rien */ }
+  location.href = '/admin/';
+});
 $('#pinForm').onsubmit = run(async (e) => {
   e.preventDefault();
   await api('/api/admin/seller-pin/check', { method: 'POST', body: { pin: new FormData(e.target).get('pin') } });
   try { localStorage.removeItem(SELLER_KEY); } catch { /* rien */ }
   location.href = '/admin/';
 });
-requireLogin(['agent', 'admin'], run(async (u) => {
+requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
+  me = u;
+  if (u.role !== 'admin') $('#adminMode').classList.remove('hidden'); // visible pour manager et vendeur, accès refusé
+  if (u.role === 'manager') $('#backOffice').classList.remove('hidden');
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];
     if (!a) throw new Error('Créez d’abord une agence dans le back office');

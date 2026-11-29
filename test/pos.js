@@ -90,7 +90,7 @@ try {
       return { status: res.status, data: ct.includes('json') ? await res.json() : await res.text(), type: ct };
     };
     const ok = async (...a) => { const r = await call(...a); if (r.status >= 400) throw new Error(`${a[0]} ${a[1]} → ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
-    return { call, ok, login: (phone, password) => ok('POST', '/api/login', { phone, password }) };
+    return { call, ok, cookie: () => cookie, login: (phone, password) => ok('POST', '/api/login', { phone, password }) };
   };
   const admin = client(), agent = client(), pub = client();
   const JPG = Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex');
@@ -186,6 +186,10 @@ try {
       for (const t of [receiptNo(saleId), 'Av. du Commerce 12, Gombe', '+243 81 000 0000', 'Sous-total', '11 000 FC', 'Remise 20 %', '− 1 000 FC', 'Total de la ligne', '4 000 FC', 'Remise totale', 'Montant reçu', '20 000 FC',
         'Monnaie rendue', '10 000 FC', 'Merci de votre achat !', '<svg', 'data-share', 'data-print', 'Nouvelle vente', 'Espèces']) assert.ok(r.data.includes(t), t);
       assert.match(r.data, /<script nonce="[^"]+">/);
+      // reçu ouvert seul : jamais affichable dans une autre page ; affiché dans la caisse (embed=1) : seulement par Fenix lui-même
+      const hdr = async (u) => (await fetch(base + u, { headers: { cookie: agent.cookie() } })).headers.get('content-security-policy');
+      assert.match(await hdr(`/api/agency/sales/${saleId}/recu`), /frame-ancestors 'none'/);
+      assert.match(await hdr(`/api/agency/sales/${saleId}/recu?embed=1`), /frame-ancestors 'self'/);
     });
     console.log('Caisse : tableau de bord, rapports, historique');
     await check('stock bas (qty <= seuil) dans le tableau de bord ; chiffres POS', async () => {

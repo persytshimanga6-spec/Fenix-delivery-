@@ -110,7 +110,14 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
   const payer = String(req.body.payer_phone ?? '').replace(/[^\d+]/g, '').slice(0, 20);
   if (mobile && payer.replace(/\D/g, '').length < 9) fail(400, 'Téléphone du client qui a payé obligatoire (au moins 9 chiffres), lu sur la notification Mobile Money');
   const ref = String(req.body.payment_ref ?? '').trim().slice(0, 80) || null;
+  const key = /^[\w-]{8,64}$/.test(String(req.body.client_key || '')) ? String(req.body.client_key) : null;
   const sale = tx(() => {
+    // Même encaissement envoyé 2 fois (double toucher, réseau qui réessaie) : on rend la vente déjà faite.
+    const dup = key && db.prepare('SELECT * FROM sales WHERE agency_id = ? AND client_key = ?').get(req.agency.id, key);
+    if (dup) {
+      return { id: dup.id, receipt_no: receiptNo(dup.id), total_fc: dup.total_fc, discount_fc: dup.discount_fc, amount_received_fc: dup.amount_received_fc,
+        change_fc: dup.change_fc, proof: !!dup.payment_proof, currency: dup.currency, received_usd: dup.received_usd, rate_fc: dup.rate_fc, already: true };
+    }
     let subtotal = 0, discount = 0;
     const lines = items.map((i) => {
       const p = db.prepare('SELECT * FROM products WHERE id = ? AND active = 1').get(i.product_id) || fail(400, 'Article inconnu');
@@ -155,12 +162,12 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
       proof = `${String(sid).padStart(6, '0')}.${proofType}`;
       fs.renameSync(file.path, path.join(PROOF_DIR, proof));
     }
-    db.prepare('UPDATE sales SET payment_ref = ?, payment_proof = ?, payer_phone = ? WHERE id = ?').run(mobile ? ref : null, proof, mobile ? payer : null, sid);
+    db.prepare('UPDATE sales SET payment_ref = ?, payment_proof = ?, payer_phone = ?, client_key = ? WHERE id = ?').run(mobile ? ref : null, proof, mobile ? payer : null, key, sid);
     return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change, proof: !!proof,
       ...(usd ? { currency: 'USD', received_usd: u.receivedUsd, rate_fc: u.rate, total_usd: u.totalUsd } : { currency: 'FC' }) };
   })();
-  if (file && !sale.proof) fs.unlink(file.path, () => {}); // espèces / carte : pas de photo gardée
-  res.status(201).json(sale);
+  if (file && (!sale.proof || sale.already)) fs.unlink(file.path, () => {}); // espèces / carte, ou envoi en double : pas de photo gardée
+  res.status(sale.already ? 200 : 201).json(sale);
   } catch (e) { if (file) fs.unlink(file.path, () => {}); throw e; }
 });
 // Preuve d'une vente de CETTE agence (personnel connecté seulement).
@@ -207,6 +214,12 @@ r.get('/sales/:id/recu', (req, res) => {
   const when = new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { timeZone: 'Africa/Kinshasa', dateStyle: 'short', timeStyle: 'short' });
   const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})${s.currency === 'USD' ? `\nPayé en $ : apporté ${usd(s.received_usd)}, taux 1 $ = ${fc(s.rate_fc)}, monnaie ${fc(s.change_fc)}` : ''}\nMerci de votre achat !`;
   const back = req.user.role === 'admin' ? `/agence/?agency_id=${req.agency.id}#vente` : '/agence/#vente';
+  const embed = req.query.embed === '1'; // affiché dans la caisse, juste après l'encaissement
+  if (embed) { // la caisse (même site) peut afficher ce reçu dans sa page
+    const csp = res.getHeader('Content-Security-Policy');
+    if (csp) res.setHeader('Content-Security-Policy', String(csp).replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  }
   res.type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reçu ${esc(no)}</title><link rel="stylesheet" href="/assets/label.css"></head><body>
 <div class="receipt-tools noprint"><button type="button" data-share title="Partager" aria-label="Partager">⤴ Partager</button><button type="button" data-print title="Imprimer ou PDF" aria-label="Imprimer ou PDF">⎙ Imprimer / PDF</button></div>
@@ -237,6 +250,7 @@ document.addEventListener('click', async (e) => {
     if (navigator.share) { try { await navigator.share({ title: ${JSON.stringify(`Reçu ${no}`)}, text }); return; } catch (err) { if (err.name === 'AbortError') return; } }
     window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
   }
+  if (e.target.closest('[data-new]') && ${embed ? 'true' : 'false'}) { e.preventDefault(); parent.postMessage({ type: 'fenix-new-sale' }, location.origin); return; }
   if (e.target.closest('[data-new]') && window.opener === null && history.length <= 1) { e.preventDefault(); window.close(); setTimeout(() => (location.href = ${JSON.stringify(back)}), 300); }
 });
 </script></body></html>`);

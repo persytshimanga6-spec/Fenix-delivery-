@@ -254,5 +254,8 @@ addColumn('sales', 'currency', "TEXT NOT NULL DEFAULT 'FC'");   // FC | USD
 addColumn('sales', 'received_usd', 'REAL');                     // dollars apportés par le client
 addColumn('sales', 'rate_fc', 'INTEGER');                       // taux utilisé : 1 $ = rate_fc FC
 addColumn('cash', 'amount_usd', 'REAL');                        // dollars entrés dans la caisse
-addColumn('closings', 'usd_received', 'REAL NOT NULL DEFAULT 0'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
+addColumn('closings', 'usd_received', 'REAL NOT NULL DEFAULT 0');
+// Pas de double vente : une clé par encaissement, envoyée par la caisse ; un 2e envoi rend la même vente.
+addColumn('sales', 'client_key', 'TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_key ON sales(agency_id, client_key) WHERE client_key IS NOT NULL'); // téléphone du client qui a envoyé l'argent (lu sur la notification)
 db.exec('CREATE INDEX IF NOT EXISTS idx_sales_day ON sales(created_at)');

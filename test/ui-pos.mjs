@@ -24,6 +24,17 @@ try {
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', (e) => errors.push(e.message)); page.on('dialog', (d) => d.accept());
   await page.route(/basemaps\.cartocdn\.com|fonts\.(googleapis|gstatic)\.com/, (r) => r.fulfill({ status: 204 }));
+  // Après « Confirmer / Encaisser » : le reçu s'affiche dans la même page (pas de nouvel onglet).
+  const payAndReceipt = async (p = page) => {
+    const pages = ctx.pages().length;
+    await p.click('#payGo');
+    await p.waitForSelector('#recuDlg[open]');
+    const f = p.frameLocator('#recuFrame'); await f.locator('.receipt').waitFor();
+    assert.equal(ctx.pages().length, pages, 'aucun nouvel onglet');
+    const text = (await f.locator('body').textContent()).replace(/[\u202f\u00a0]/g, ' ');
+    const html = await f.locator('html').innerHTML();
+    return { f, text, html, no: (await p.textContent('#recuNo')).replace('Reçu ', '') };
+  };
   const shot = (n, p = page) => process.env.SHOTS && p.screenshot({ path: path.join(process.env.SHOTS, `${n}.png`), fullPage: false });
 
   await page.goto(`${base}/admin/`);
@@ -142,14 +153,18 @@ try {
     await page.fill('#payReceived', '10000');
     assert.equal(await money('#payChange'), '6 000 FC');
     await shot('pos-5-encaissement');
-    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
-    await popup.waitForLoadState();
-    receipt = (await popup.textContent('body')).replace(/[  ]/g, ' ');
+    const r1 = await payAndReceipt();
+    receipt = r1.text;
+    assert.equal(r1.no, '#000001'); assert.match((await page.textContent('#recuSum')).replace(/[\u202f\u00a0]/g, ' '), /Total 4 000 FC · monnaie à rendre 6 000 FC/);
     for (const t of ['#000001', 'Sous-total', '5 000 FC', 'Remise 20 %', '− 1 000 FC', 'Total de la ligne', '4 000 FC', 'Remise totale', 'Montant reçu', '10 000 FC', 'Monnaie rendue', '6 000 FC',
       'Merci de votre achat !', 'Nouvelle vente', 'Partager']) assert.ok(receipt.includes(t), t);
-    assert.ok(await popup.locator('.r-code svg').isVisible());
-    await shot('pos-6-recu', popup);
-    await popup.close();
+    assert.ok(await r1.f.locator('.r-code svg').isVisible());
+    await shot('pos-6-recu');
+    // « Nouvelle vente » (dans le reçu) : retour au panneau Vente, panier vide
+    await r1.f.locator('[data-new]').click();
+    await page.waitForFunction(() => !document.querySelector('#recuDlg').open);
+    assert.match(await page.textContent('#cart'), /Scannez un article/);
+    assert.ok(await page.isVisible('[data-panel=vente]'));
     // stock baissé : 12 − 2 = 10
     await page.waitForTimeout(300);
     assert.match(await page.textContent('[data-add]:has-text("Biscuits crackers") small'), /Stock : 10/);
@@ -183,11 +198,10 @@ try {
     assert.ok(await page.locator('#momoBox.hidden').count()); assert.ok(!(await page.locator('#payGo').isDisabled()));
     await page.click('#payMethod [data-v=mpesa]');
     await shot('pos-9-preuve-mobile-money');
-    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
-    await popup.waitForLoadState();
-    const recu = await popup.content();
+    const r2 = await payAndReceipt();
+    const recu = r2.html;
     assert.match(recu, /Preuve jointe/); assert.match(recu, /MP-555/); assert.ok(!/<img/.test(recu)); assert.ok(!recu.includes('0812345678'));
-    await popup.close();
+    await page.click('#recuNew');
     await page.goto(`${base}/admin/#ventes`); await page.waitForSelector('#hRows tr');
     assert.ok(await page.locator('#hRows img.thumb').count(), 'miniature de la preuve');
     await shot('pos-10-historique-preuves');
@@ -214,17 +228,38 @@ try {
     await page.fill('#payReceived', '1');
     assert.equal(await m('#payChange'), '300 FC'); assert.equal(await page.textContent('#payChangeLabel'), 'Monnaie à rendre (en FC)');
     await shot('pos-11-paiement-dollars');
-    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#payGo')]);
-    await popup.waitForLoadState();
-    const recu = (await popup.textContent('body')).replace(/[\u202f\u00a0]/g, ' ');
+    const r3 = await payAndReceipt();
+    const recu = r3.text;
     for (const t of ['Payé en $', 'Taux : 1 $ = 2 800 FC', 'Apporté', '1,00 $ (2 800 FC)', 'Monnaie rendue (en FC)', '300 FC']) assert.ok(recu.includes(t), t);
-    await popup.close();
+    await shot('pos-14-recu-dollars');
+    await page.click('#recuNew');
     // la fois suivante, le taux est déjà rempli (dernier taux)
     await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
     await page.click('#payMethod [data-v=usd]'); assert.equal(await page.inputValue('#usdRate'), '2800');
     await page.click('#payDlg [data-cancel]');
     await page.goto(`${base}/admin/#ventes`); await page.waitForSelector('#hRows tr');
     assert.match((await page.textContent('#hRows')).replace(/[\u202f\u00a0]/g, ' '), /apporté 1,00 \$/);
+  });
+
+  await check('double toucher sur « Confirmer » : une seule vente, un seul reçu ; un envoi répété rend la même vente', async () => {
+    await page.goto(`${base}/agence/#vente`); await page.waitForURL(/agency_id=/); await page.waitForSelector('.pos-scan', { state: 'visible' });
+    const count0 = (await (await page.request.get(`${base}/api/admin/sales`)).json()).total;
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.fill('#payReceived', '5000');
+    await page.evaluate(() => { const b = document.querySelector('#payGo'); b.click(); b.click(); document.querySelector('#payForm').requestSubmit(); });
+    await page.waitForSelector('#recuDlg[open]'); await page.waitForTimeout(800);
+    assert.equal((await (await page.request.get(`${base}/api/admin/sales`)).json()).total, count0 + 1, 'une seule vente');
+    const { db } = await import('../src/db.js');
+    const last = db.prepare('SELECT id, client_key, agency_id FROM sales ORDER BY id DESC LIMIT 1').get();
+    assert.ok(last.client_key);
+    const pid = db.prepare("SELECT id FROM products WHERE barcode = '6001087340869'").get().id;
+    const qty0 = db.prepare('SELECT qty FROM stock WHERE agency_id = ? AND product_id = ?').get(last.agency_id, pid).qty;
+    const again = await page.request.post(`${base}/api/agency/sales?agency_id=${last.agency_id}`, { headers: { origin: base },
+      data: { client_key: last.client_key, pay_method: 'cash', amount_received_fc: 5000, items: [{ product_id: pid, qty: 1 }] } });
+    assert.equal(again.status(), 200); assert.equal((await again.json()).id, last.id);
+    assert.equal((await (await page.request.get(`${base}/api/admin/sales`)).json()).total, count0 + 1);
+    assert.equal(db.prepare('SELECT qty FROM stock WHERE agency_id = ? AND product_id = ?').get(last.agency_id, pid).qty, qty0, 'stock inchangé');
+    await page.click('#recuNew');
   });
 
   await check('mode vendeur : la vente seulement, badge « Vendeur », retour avec le code PIN', async () => {
@@ -245,11 +280,11 @@ try {
     assert.match(await page.textContent('#hRows'), /#000001/);
     await page.click('[data-go=rapports]'); await page.waitForSelector('.bars');
     const t = (await page.textContent('#rOut')).replace(/[  ]/g, ' ');
-    assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*3 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa + 2 500 en $) − 4 × 1 500
+    assert.match(t, /Bénéfice brut/); assert.match(t, /Bénéfice brut\s*4 000 FC/); // (4 000 après 20 % + 2 500 M-Pesa + 2 500 en $ + 2 500 double toucher) − 5 × 1 500
     // Par produit : trié par recettes, bénéfice = recettes − coût
     const rows = await page.$$eval('#byProduct tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.replace(/[\u202f\u00a0]/g, ' ').trim())));
     assert.ok(rows.length >= 1);
-    assert.deepEqual(rows[0], ['Biscuits crackers', '4', '9 000 FC', '6 000 FC', '3 000 FC', '8']);
+    assert.deepEqual(rows[0], ['Biscuits crackers', '5', '11 500 FC', '7 500 FC', '4 000 FC', '7']);
     const n = (t) => Number(t.replace(/\D/g, ''));
     for (let i = 1; i < rows.length; i++) assert.ok(n(rows[i - 1][2]) >= n(rows[i][2]));
     await page.click('#rp [data-v=week]'); await page.waitForFunction(() => /sur 7 jours/.test(document.querySelector('#rOut').textContent));
@@ -301,9 +336,12 @@ try {
     await m.fill('#payReceived', '100000');
     await m.locator('#payLines').scrollIntoViewIfNeeded();
     await m.screenshot({ path: process.env.SHOTS ? path.join(process.env.SHOTS, 'pos-13-telephone-encaissement.png') : '/dev/null' }).catch(() => {});
-    const [popup] = await Promise.all([phone.waitForEvent('page'), m.tap('#payGo')]);
-    await popup.waitForLoadState(); assert.match(await popup.textContent('body'), /Merci de votre achat/);
-    const rr = await popup.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); assert.ok(rr <= 0, 'reçu sans débordement');
+    await m.tap('#payGo'); await m.waitForSelector('#recuDlg[open]');
+    const fr = m.frameLocator('#recuFrame'); await fr.locator('.receipt').waitFor();
+    assert.match(await fr.locator('body').textContent(), /Merci de votre achat/);
+    assert.equal(phone.pages().length, 1, 'aucun nouvel onglet sur le téléphone');
+    const rb = await m.locator('#recuDlg').boundingBox(); assert.ok(rb.x >= 0 && rb.x + rb.width <= 390.5, 'reçu dans l’écran');
+    await m.screenshot({ path: process.env.SHOTS ? path.join(process.env.SHOTS, 'pos-15-telephone-recu.png') : '/dev/null' }).catch(() => {});
     assert.deepEqual(errs, []);
     await phone.close();
   });

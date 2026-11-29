@@ -200,6 +200,13 @@
   <p id="proofMsg" class="tiny hidden" role="alert" style="margin:-4px 0 0;color:var(--bad);font-weight:600"></p>
   <button class="blue big" id="payMore" type="button">Scanner un autre article</button>
 </form></dialog>
+<!-- Reçu affiché tout de suite après l'encaissement, dans la même page (pas de nouvel onglet) -->
+<dialog id="recuDlg" aria-labelledby="recuTitle"><div class="card stack" style="gap:10px">
+  <div class="spread"><h2 id="recuTitle" style="margin:0">Vente enregistrée</h2><span class="badge b-ok" id="recuNo"></span></div>
+  <p class="small muted" id="recuSum" style="margin:0"></p>
+  <div class="row" style="gap:8px"><a class="btn" id="recuOpen" target="_blank" rel="noopener">Voir le reçu</a><button type="button" class="primary" id="recuNew" style="flex:1">Nouvelle vente</button></div>
+  <iframe id="recuFrame" title="Reçu" allow="web-share" style="width:100%;height:min(70vh,640px);border:0;border-radius:12px;background:#fff"></iframe>
+</div></dialog>
 <dialog id="pinDlg"><form id="pinForm" class="card stack" method="dialog">
   <h2 style="margin:0">Retour au mode administrateur</h2>
   <label class="f">Code PIN (4 chiffres)<input name="pin" type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" required autocomplete="off" style="font-size:24px;letter-spacing:.3em"></label>

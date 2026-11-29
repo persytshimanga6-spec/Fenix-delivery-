@@ -37,7 +37,7 @@ function renderCart() {
       <span>${fc(p.price_fc * n)}</span><button class="ghost" data-del="${id}" aria-label="Retirer ${esc(p.name)}" title="Retirer" style="height:32px;width:32px;padding:0">🗑</button></div>`;
   }).join('') || '<p class="muted">Scannez un article ou touchez-le pour l’ajouter.</p>';
   $('#cartTotal').textContent = fc(cartTotal());
-  if (!cart.size) payOpenForCart = false;
+  if (!cart.size) { payOpenForCart = false; saleKey = null; }
 }
 function addToCart(p, { from = 'touch' } = {}) {
   const n = cart.get(p.id) || 0;
@@ -187,9 +187,11 @@ function setPay(v) {
 }
 // Ouvre l'écran de paiement (après un scan, ou avec « Encaisser »). Remise et moyen de paiement sont gardés
 // si l'on revient scanner un autre article ; le montant reçu est remis à zéro car le total a changé.
-let payOpenForCart = false;
+let payOpenForCart = false, paying = false, saleKey = null;
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
+  if (!saleKey) saleKey = newKey(); // une clé par encaissement : un 2e envoi ne crée pas une 2e vente
   if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; $('#usdRate').value = info.usd_rate_fc || ''; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
     return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
@@ -221,9 +223,10 @@ $('#payForm').onsubmit = run(async (e) => {
   const st = payState(); if (st.err) { receivedTouched = true; return renderPay(); }
   const mobile = MOBILE.includes(salePay);
   if (mobile && (!proofBlob || $('#payPhone').value.replace(/\D/g, '').length < 9)) return renderPay(); // règle de l'entreprise : preuve + téléphone
-  $('#payGo').disabled = true;
+  if (paying) return; // double toucher : un seul envoi
+  paying = true; $('#payGo').disabled = true;
   try {
-    const body = { pay_method: salePay, amount_received_fc: st.received,
+    const body = { pay_method: salePay, amount_received_fc: st.received, client_key: saleKey,
       ...(st.isUsd ? { usd_rate_fc: st.rate, received_usd: st.receivedUsd } : {}), payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
       items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) };
     let s;
@@ -232,11 +235,31 @@ $('#payForm').onsubmit = run(async (e) => {
       s = await A('/sales', { method: 'POST', form: fd });
     } else s = await A('/sales', { method: 'POST', body });
     dlg.close();
-    window.open(q(`/api/agency/sales/${s.id}/recu`), '_blank', 'noopener');
-    toast(`Vente ${s.receipt_no} : ${fc(s.total_fc)}${s.currency === 'USD' ? ` · payé ${usd(s.received_usd)}` : ''}${s.change_fc ? ` · monnaie ${fc(s.change_fc)}` : ''}`);
-    cart.clear(); pcts.clear(); proofBlob = null; payOpenForCart = false; await load(); renderCatalog(); renderCart();
-  } finally { $('#payGo').disabled = false; }
+    cart.clear(); pcts.clear(); proofBlob = null; payOpenForCart = false; saleKey = null;
+    showReceipt(s); // le reçu remplace tout de suite l'écran de paiement
+    renderCart();
+    load().then(() => { renderCatalog(); renderCart(); }).catch(() => {});
+  } finally { paying = false; $('#payGo').disabled = false; }
 });
+
+// Reçu dans la même page : n° et total d'abord (jamais d'écran vide), puis le reçu complet en dessous.
+function showReceipt(s) {
+  const url = q(`/api/agency/sales/${s.id}/recu`);
+  $('#recuNo').textContent = `Reçu ${s.receipt_no}`;
+  $('#recuSum').textContent = `Total ${fc(s.total_fc)}${s.currency === 'USD' ? ` · payé ${usd(s.received_usd)} au taux ${fc(s.rate_fc)}` : ''}${s.change_fc ? ` · monnaie à rendre ${fc(s.change_fc)}` : ''}`;
+  $('#recuOpen').href = url;
+  $('#recuFrame').src = url + (url.includes('?') ? '&' : '?') + 'embed=1';
+  $('#recuDlg').showModal();
+}
+function newSale() {
+  if ($('#recuDlg').open) $('#recuDlg').close();
+  $('#recuFrame').src = 'about:blank';
+  if (location.hash !== '#vente') location.hash = '#vente';
+  renderCart(); $('#codeIn')?.focus();
+}
+$('#recuNew').onclick = newSale;
+// « Nouvelle vente » dans le reçu lui-même
+addEventListener('message', (e) => { if (e.origin === location.origin && e.data?.type === 'fenix-new-sale') newSale(); });
 
 // ---------------- Nouvel envoi ----------------
 const form = $('#ship');

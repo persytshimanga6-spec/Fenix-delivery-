@@ -27,6 +27,8 @@ function posDashboard(d) {
       <button type="button" data-go="articles">Voir les produits</button><button type="button" data-go="ventes">Historique des ventes</button></div>
     <div class="grid">${[['Produits', d.total_products], ['Stock total', d.total_stock], ['Valeur du stock', fc(d.stock_value_fc)], ['Transactions aujourd’hui', d.transactions_today]]
       .map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="v" style="font-size:22px">${v}</div></div>`).join('')}</div>
+    <div class="stack" style="gap:6px"><h3 style="margin:0">Aujourd’hui, par moyen de paiement</h3>
+      <div class="pills" id="dashMethods">${(d.by_method_today || []).map((x) => `<span class="pill" style="cursor:default">${esc(x.label)} · ${x.count} · ${fc(x.total_fc)}</span>`).join('')}</div></div>
     <div class="grid2" style="align-items:start">
       <div class="stack" style="gap:8px"><h3 style="margin:0">Stock bas (${low.length})</h3>
         ${low.length ? `<table><tbody>${low.slice(0, 12).map((x) => `<tr><td>${esc(x.name)}<div class="tiny muted">${esc(x.agency_name)}</div></td>
@@ -531,6 +533,7 @@ const pages = {
         <label class="f">Nom de la société<input name="company_name" value="${esc(S.company_name)}"></label>
         <label class="f">Adresse (sur les reçus)<input name="company_address" value="${esc(S.company_address ?? '')}"></label>
         <label class="f">Téléphone (sur les reçus)<input name="company_phone" type="tel" value="${esc(S.company_phone ?? '')}"></label>
+        <label class="f">Taux du jour : 1 $ = … FC<input name="usd_rate_fc" id="usdRateSetting" type="number" min="100" step="1" inputmode="numeric" value="${esc(S.usd_rate_fc ?? '')}" placeholder="Ex. 2800"></label>
         <label class="f">Supplément express (FC)<input name="express_supplement_fc" type="number" value="${esc(S.express_supplement_fc)}"></label>
         <label class="f">Assurance (% de la valeur)<input name="insurance_pct" type="number" step="0.1" value="${esc(S.insurance_pct)}"></label>
         <label class="f">Deuxième tentative / retour (FC)<input name="retry_fee_fc" type="number" value="${esc(S.retry_fee_fc)}"></label>
@@ -580,7 +583,7 @@ const pages = {
       page = r.page;
       $('#hRows').innerHTML = r.rows.map((s) => `<tr><td><a class="mono" href="/api/agency/sales/${s.id}/recu?agency_id=${s.agency_id}" target="_blank" rel="noopener">${esc(s.receipt_no)}</a><div class="tiny muted">${esc(s.agency_name)}</div></td>
         <td class="small">${when(s.created_at)}</td><td class="small">${esc(s.seller || '—')}</td><td class="small">${esc(s.products || '')}</td>
-        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}${s.currency === 'USD' ? `<div><span class="badge b-warn">$</span> apporté ${usd(s.received_usd)}</div><div class="tiny muted">taux ${fc(s.rate_fc)} · monnaie ${fc(s.change_fc ?? 0)}</div>` : ''}</td>
+        <td><strong>${fc(s.total_fc)}</strong>${s.discount_fc ? `<div class="tiny muted">remise ${fc(s.discount_fc)}</div>` : ''}</td><td class="small">${esc(PAY[s.pay_method] || s.pay_method)}${s.currency === 'USD' ? `<div><span class="badge b-warn">$</span> apporté ${usd(s.received_usd)}</div><div class="tiny muted">taux ${fc(s.rate_fc)} · monnaie ${fc(s.change_fc ?? 0)}</div>` : ''}${s.currency === 'MIX' ? `<div><span class="badge b-warn">Mixte</span> apporté ${usd(s.received_usd)} + ${fc(Math.max(0, (s.total_fc + (s.change_fc ?? 0)) - Math.round(s.received_usd * s.rate_fc)))}</div><div class="tiny muted">taux ${fc(s.rate_fc)} · monnaie ${fc(s.change_fc ?? 0)}</div>` : ''}</td>
         <td class="small mono">${esc(s.payment_ref || '—')}${s.payer_phone ? `<div class="tiny">${esc(s.payer_phone)}</div>` : ['mpesa', 'orange', 'airtel'].includes(s.pay_method) ? '<div class="tiny" style="color:var(--bad)">téléphone manquant</div>' : ''}</td>
         <td>${s.has_proof ? `<button type="button" class="ghost" data-proof="${s.id}" data-no="${esc(s.receipt_no)}" style="height:auto;padding:0" aria-label="Voir la preuve ${esc(s.receipt_no)}"><img class="thumb" src="/api/admin/sales/${s.id}/proof" alt="" loading="lazy"></button>`
           : s.proof_missing ? '<span class="badge b-bad">PREUVE MANQUANTE</span>' : '<span class="tiny muted">—</span>'}</td></tr>`).join('')
@@ -613,9 +616,13 @@ const pages = {
           .map(([l, v]) => `<div class="card kpi"><div class="label">${l}</div><div class="v" style="font-size:22px">${v}</div></div>`).join('')}</div>
         <div class="card stack"><h2 style="margin:0">Bilan ${LBL[period]}</h2>
           <table><tbody><tr><td>Chiffre d'affaires (ventes, remises déduites)</td><td style="text-align:right"><strong>${fc(r.revenue_fc)}</strong></td></tr>
+          <tr><td class="small muted">dont payé en $</td><td class="small" style="text-align:right">${usd(r.usd_received)} (${fc(r.usd_received_fc)})</td></tr>
           <tr><td>Coût d'achat des articles vendus</td><td style="text-align:right">− ${fc(r.cogs_fc)}</td></tr>
           <tr><td><strong>Bénéfice brut</strong></td><td style="text-align:right"><strong style="color:var(${r.gross_profit_fc < 0 ? '--bad' : '--ok'})">${fc(r.gross_profit_fc)}</strong></td></tr></tbody></table>
           <p class="tiny muted" style="margin:0">Les services et les articles sans prix d'achat comptent avec un coût de 0 FC.</p></div>
+        <div class="card stack"><h2 style="margin:0">Par moyen de paiement</h2>
+          <table><thead><tr><th>Moyen</th><th style="text-align:right">Ventes</th><th style="text-align:right">Total</th></tr></thead><tbody id="byMethod">
+          ${r.by_method.map((x) => `<tr><td>${esc(x.label)}</td><td style="text-align:right">${x.count}</td><td style="text-align:right">${fc(x.total_fc)}</td></tr>`).join('')}</tbody></table></div>
         <div class="card stack"><div class="spread"><h2 style="margin:0">Par produit</h2><span class="small muted">Du plus vendu au moins vendu, ${LBL[period]}</span></div>
           ${r.by_product.length ? `<div class="scroll"><table><thead><tr><th>Produit</th><th style="text-align:right">Vendus</th><th style="text-align:right">Recettes</th>
             <th style="text-align:right">Coût d'achat</th><th style="text-align:right">Bénéfice</th><th style="text-align:right">Stock restant</th></tr></thead><tbody id="byProduct">

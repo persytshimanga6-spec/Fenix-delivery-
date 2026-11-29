@@ -193,7 +193,12 @@
     <label class="f">Taux du jour : 1 $ = … FC<input id="usdRate" type="number" min="100" step="1" inputmode="numeric" placeholder="Ex. 2800"></label>
     <div class="spread"><span>Total en $</span><strong id="usdTotal" style="font-size:22px"></strong></div>
   </div>
-  <label class="f"><span id="payRecLabel">Montant reçu (FC)</span><input id="payReceived" type="number" min="0" step="1" inputmode="numeric" required></label>
+  <div id="mixBox" class="stack hidden" style="gap:8px">
+    <div class="two"><label class="f">Apporté en $<input id="mixUsd" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
+      <label class="f">Apporté en FC<input id="mixFc" type="number" min="0" step="1" inputmode="numeric" placeholder="0"></label></div>
+    <div class="spread"><span>Somme apportée</span><strong id="mixSum">—</strong></div>
+  </div>
+  <label class="f" id="payRecWrap"><span id="payRecLabel">Montant reçu (FC)</span><input id="payReceived" type="number" min="0" step="1" inputmode="numeric"></label>
   <div class="spread"><span id="payChangeLabel">Monnaie à rendre</span><span id="payChange" class="change">0 FC</span></div>
   <div id="payErr" class="pos-banner err hidden" role="alert"></div>
   <button class="primary big" id="payGo" type="submit">Confirmer / Encaisser</button>

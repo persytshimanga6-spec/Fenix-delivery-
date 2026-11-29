@@ -6,7 +6,7 @@ import { createShipment, mustGet, depotScan, handOver, agencyReceive, amountDue,
 import { notifyNewCode } from '../notify.js';
 import { limits } from '../limits.js';
 import { closeCash } from './admin.js';
-import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType, usdCheckout } from '../pos.js';
+import { checkout, receiptNo, parseSaleQuery, cleanBarcode, code128Svg, priceLine, imageType, usdCheckout, mixCheckout } from '../pos.js';
 import { dataDir } from '../db.js';
 import multer from 'multer';
 import path from 'node:path';
@@ -132,18 +132,30 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
       subtotal += l.gross; discount += l.discount;
       return { p, qty, ...l };
     });
-    const usd = req.body.pay_method === 'usd';
+    const usd = req.body.pay_method === 'usd', mix = req.body.pay_method === 'mix';
     const total = subtotal - discount;
     // En $ : le montant reçu en FC = dollars apportés × taux ; la monnaie est rendue en FC.
     const u = usd ? usdCheckout({ total, rate: req.body.usd_rate_fc, receivedUsd: req.body.received_usd }) : null;
-    const c = checkout({ subtotal, discount, method: req.body.pay_method, received: usd ? u.receivedFc : req.body.amount_received_fc });
+    // Mixte : dollars × taux + francs ; la monnaie est rendue en FC.
+    const m = mix ? mixCheckout({ total, rate: req.body.usd_rate_fc, receivedUsd: req.body.received_usd, receivedFc: req.body.received_fc }) : null;
+    const c = checkout({ subtotal, discount, method: req.body.pay_method, received: usd ? u.receivedFc : mix ? m.sumFc : req.body.amount_received_fc });
     const sid = db.prepare(`INSERT INTO sales (agency_id, user_id, total_fc, pay_method, discount_fc, amount_received_fc, change_fc)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(req.agency.id, req.user.id, c.total, req.body.pay_method, c.discount, c.received, c.change).lastInsertRowid;
     for (const l of lines) {
       db.prepare('INSERT INTO sale_items (sale_id, product_id, qty, unit_price_fc, unit_cost_fc, discount_pct, discount_fc) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(sid, l.p.id, l.qty, l.p.price_fc, Math.round(Number(l.p.purchase_price_fc) || 0), l.pct, l.discount);
     }
-    if (usd) {
+    if (mix) {
+      // Dollars → caisse $ ; partie en FC → caisse FC ; monnaie rendue → sort de la caisse FC.
+      if (m.receivedUsd) db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc, amount_usd) VALUES ('agence', ?, ?, 'vente', 'usd', ?, ?)`)
+        .run(req.agency.id, sid, m.usdFc, m.receivedUsd);
+      if (m.fcPart) db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'vente', 'cash', ?)`)
+        .run(req.agency.id, sid, m.fcPart);
+      if (m.changeFc) db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc) VALUES ('agence', ?, ?, 'monnaie', 'cash', ?)`)
+        .run(req.agency.id, sid, -m.changeFc);
+      db.prepare('UPDATE sales SET currency = ?, received_usd = ?, rate_fc = ? WHERE id = ?').run('MIX', m.receivedUsd, m.rate, sid);
+      db.prepare("INSERT INTO settings (key, value) VALUES ('usd_rate_fc', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(m.rate));
+    } else if (usd) {
       // Les dollars entrent dans la caisse $ ; la monnaie sort de la caisse FC.
       db.prepare(`INSERT INTO cash (holder_type, holder_id, sale_id, kind, method, amount_fc, amount_usd) VALUES ('agence', ?, ?, 'vente', 'usd', ?, ?)`)
         .run(req.agency.id, sid, u.receivedFc, u.receivedUsd);
@@ -164,7 +176,8 @@ r.post('/sales', proofUpload.single('proof'), (req, res) => {
     }
     db.prepare('UPDATE sales SET payment_ref = ?, payment_proof = ?, payer_phone = ?, client_key = ? WHERE id = ?').run(mobile ? ref : null, proof, mobile ? payer : null, key, sid);
     return { id: sid, receipt_no: receiptNo(sid), total_fc: c.total, subtotal_fc: c.subtotal, discount_fc: c.discount, amount_received_fc: c.received, change_fc: c.change, proof: !!proof,
-      ...(usd ? { currency: 'USD', received_usd: u.receivedUsd, rate_fc: u.rate, total_usd: u.totalUsd } : { currency: 'FC' }) };
+      ...(usd ? { currency: 'USD', received_usd: u.receivedUsd, rate_fc: u.rate, total_usd: u.totalUsd }
+        : mix ? { currency: 'MIX', received_usd: m.receivedUsd, received_fc: m.fcPart, rate_fc: m.rate, total_usd: m.totalUsd } : { currency: 'FC' }) };
   })();
   if (file && (!sale.proof || sale.already)) fs.unlink(file.path, () => {}); // espèces / carte, ou envoi en double : pas de photo gardée
   res.status(sale.already ? 200 : 201).json(sale);
@@ -199,7 +212,7 @@ export function searchSales({ q, from, to, agency_id, page = 1, proof }) {
 }
 
 // Reçu imprimable 72 mm : partage, impression / PDF, nouvelle vente.
-const PAY_LABEL = { cash: 'Espèces', usd: 'Dollars ($)', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'Carte bancaire' };
+const PAY_LABEL = { cash: 'Espèces', usd: 'Dollars ($)', mix: 'Mixte ($ + FC)', mpesa: 'M-Pesa', orange: 'Orange Money', airtel: 'Airtel Money', carte: 'Carte bancaire' };
 r.get('/sales/:id/recu', (req, res) => {
   const s = db.prepare('SELECT * FROM sales WHERE id = ? AND agency_id = ?').get(req.params.id, req.agency.id) || fail(404, 'Vente introuvable');
   const items = db.prepare('SELECT i.*, p.name FROM sale_items i JOIN products p ON p.id = i.product_id WHERE i.sale_id = ?').all(s.id);
@@ -212,7 +225,7 @@ r.get('/sales/:id/recu', (req, res) => {
   const received = s.amount_received_fc ?? s.total_fc;
   const addr = setting('company_address', ''), phone = setting('company_phone', '');
   const when = new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleString('fr-FR', { timeZone: 'Africa/Kinshasa', dateStyle: 'short', timeStyle: 'short' });
-  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})${s.currency === 'USD' ? `\nPayé en $ : apporté ${usd(s.received_usd)}, taux 1 $ = ${fc(s.rate_fc)}, monnaie ${fc(s.change_fc)}` : ''}\nMerci de votre achat !`;
+  const shareText = `${company} — Reçu ${no}\n${items.map((i) => `${i.qty} × ${i.name} = ${fc(i.qty * i.unit_price_fc - i.discount_fc)}${i.discount_fc ? ` (remise ${pctTxt(i.discount_pct)} %)` : ''}`).join('\n')}\nTotal : ${fc(s.total_fc)} (${PAY_LABEL[s.pay_method] || s.pay_method})${s.currency === 'USD' ? `\nPayé en $ : apporté ${usd(s.received_usd)}, taux 1 $ = ${fc(s.rate_fc)}, monnaie ${fc(s.change_fc)}` : ''}${s.currency === 'MIX' ? `\nPayé en mixte : apporté ${usd(s.received_usd)} (${fc(Math.round(s.received_usd * s.rate_fc))}) + ${fc(received - Math.round(s.received_usd * s.rate_fc))}, taux 1 $ = ${fc(s.rate_fc)}, monnaie ${fc(s.change_fc)}` : ''}\nMerci de votre achat !`;
   const back = req.user.role === 'admin' ? `/agence/?agency_id=${req.agency.id}#vente` : '/agence/#vente';
   const embed = req.query.embed === '1'; // affiché dans la caisse, juste après l'encaissement
   if (embed) { // la caisse (même site) peut afficher ce reçu dans sa page
@@ -232,10 +245,13 @@ ${i.discount_fc ? `<div class="line r-disc"><span>Remise ${pctTxt(i.discount_pct
 <hr><div class="line"><span>Sous-total</span><span>${fc(subtotal)}</span></div>
 <div class="line"><span>Remise totale</span><span>${s.discount_fc ? '− ' + fc(s.discount_fc) : fc(0)}</span></div>
 <div class="line r-total"><b>Total</b><b>${fc(s.total_fc)}</b></div>
+${s.currency === 'MIX' ? `<div class="line"><b>Payé en mixte</b><span>Taux : 1 $ = ${fc(s.rate_fc)}</span></div>
+<div class="line"><span>Total en $</span><span>${usd(Math.ceil((s.total_fc / s.rate_fc) * 100) / 100)} (${fc(s.total_fc)})</span></div>
+<div class="line"><span>Apporté</span><span>${usd(s.received_usd)} (${fc(Math.round(s.received_usd * s.rate_fc))}) + ${fc(received - Math.round(s.received_usd * s.rate_fc))}</span></div>` : ''}
 ${s.currency === 'USD' ? `<div class="line"><b>Payé en $</b><span>Taux : 1 $ = ${fc(s.rate_fc)}</span></div>
 <div class="line"><span>Total en $</span><span>${usd(Math.ceil((s.total_fc / s.rate_fc) * 100) / 100)}</span></div>
-<div class="line"><span>Apporté</span><span>${usd(s.received_usd)} (${fc(received)})</span></div>` : `<div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>`}
-<div class="line"><span>Monnaie rendue${s.currency === 'USD' ? ' (en FC)' : ''}</span><span>${fc(s.change_fc)}</span></div>
+<div class="line"><span>Apporté</span><span>${usd(s.received_usd)} (${fc(received)})</span></div>` : `${s.currency === 'MIX' ? '' : `<div class="line"><span>Montant reçu</span><span>${fc(received)}</span></div>`}`}
+<div class="line"><span>Monnaie rendue${['USD', 'MIX'].includes(s.currency) ? ' (en FC)' : ''}</span><span>${fc(s.change_fc)}</span></div>
 <div class="line"><span>Payé par</span><span>${esc(PAY_LABEL[s.pay_method] || s.pay_method)}</span></div>
 ${s.payment_ref ? `<div class="line"><span>Référence</span><span>${esc(s.payment_ref)}</span></div>` : ''}
 ${s.payment_proof ? '<div class="line"><span>Preuve de paiement</span><span>Preuve jointe</span></div>' : ''}

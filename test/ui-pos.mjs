@@ -346,6 +346,48 @@ try {
     await phone.close();
   });
 
+  await check('paiement mixte ($ + FC) : taux, « Il manque X FC », monnaie en FC, reçu « Payé en mixte »', async () => {
+    await page.goto(`${base}/agence/#vente`); await page.waitForURL(/agency_id=/); await page.waitForSelector('.pos-scan', { state: 'visible' });
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payMethod [data-v=mix]');
+    assert.ok(await page.locator('#mixBox:not(.hidden)').count()); assert.ok(await page.locator('#payRecWrap.hidden').count());
+    assert.equal(await page.inputValue('#usdRate'), '2800'); // dernier taux
+    const m = async (sel) => (await page.textContent(sel)).replace(/[\u202f\u00a0]/g, ' ');
+    await page.fill('#mixUsd', '0.5'); await page.fill('#mixFc', '500');
+    assert.ok(await page.locator('#payGo').isDisabled()); assert.equal(await m('#payErr'), 'Il manque 600 FC');
+    await page.fill('#usdRate', ''); assert.match(await m('#payErr'), /taux du jour/); assert.ok(await page.locator('#payGo').isDisabled());
+    await page.fill('#usdRate', '2800');
+    await page.fill('#mixUsd', '0.5'); await page.fill('#mixFc', '2000');
+    assert.equal(await m('#mixSum'), '0,50 $ (1 400 FC) + 2 000 FC = 3 400 FC'); assert.equal(await m('#payChange'), '900 FC');
+    assert.equal(await m('#usdTotal'), '0,90 $ · 2 500 FC'); assert.equal(await page.textContent('#payChangeLabel'), 'Monnaie à rendre (en FC)');
+    assert.ok(await page.locator('#momoBox.hidden').count(), 'pas de photo ni de téléphone pour le mixte');
+    await shot('pos-16-paiement-mixte');
+    const r = await payAndReceipt();
+    for (const t of ['Payé en mixte', 'Taux : 1 $ = 2 800 FC', 'Apporté', '0,50 $ (1 400 FC) + 2 000 FC', 'Monnaie rendue (en FC)', '900 FC']) assert.ok(r.text.includes(t), t);
+    await shot('pos-17-recu-mixte');
+    await page.click('#recuNew');
+  });
+
+  await check('Rapports et tableau de bord : par moyen de paiement, « dont payé en $ » ; taux du jour dans Tarifs et réglages', async () => {
+    await page.goto(`${base}/admin/#rapports`); await page.waitForSelector('#byMethod tr');
+    const rows = await page.$$eval('#byMethod tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.replace(/[\u202f\u00a0]/g, ' ').trim())));
+    assert.deepEqual(rows.map((x) => x[0]), ['Espèces', 'M-Pesa', 'Orange Money', 'Airtel Money', 'Carte bancaire', 'Dollars', 'Mixte']);
+    assert.deepEqual(rows.find((x) => x[0] === 'Mixte'), ['Mixte', '1', '2 500 FC']);
+    assert.deepEqual(rows.find((x) => x[0] === 'Orange Money'), ['Orange Money', '0', '0 FC']);
+    const t = (await page.textContent('#rOut')).replace(/[\u202f\u00a0]/g, ' ');
+    assert.match(t, /dont payé en \$\s*1,50 \$ \(4 200 FC\)/); // 1 $ (vente en $) + 0,50 $ (mixte), au taux 2 800
+    await page.locator('#byMethod').scrollIntoViewIfNeeded(); await shot('pos-18-rapports-moyens');
+    await page.click('[data-go=dashboard]'); await page.waitForSelector('#dashMethods');
+    assert.match((await page.textContent('#dashMethods')).replace(/[\u202f\u00a0]/g, ' '), /Mixte · 1 · 2 500 FC/);
+    await page.click('[data-go=tarifs]'); await page.waitForSelector('#usdRateSetting');
+    assert.equal(await page.inputValue('#usdRateSetting'), '2800');
+    await page.fill('#usdRateSetting', '2900'); await page.click('#f button.primary'); await page.waitForTimeout(500);
+    await page.goto(`${base}/agence/#vente`); await page.waitForURL(/agency_id=/); await page.waitForSelector('.pos-scan', { state: 'visible' });
+    await page.fill('#codeIn', '6001087340869'); await page.press('#codeIn', 'Enter'); await page.waitForSelector('#payDlg[open]');
+    await page.click('#payMethod [data-v=usd]'); assert.equal(await page.inputValue('#usdRate'), '2900');
+    await page.click('#payDlg [data-cancel]');
+  });
+
   assert.deepEqual(errors, []);
   console.log(`Caisse (navigateur) : ${passed} contrôles réussis dans Chrome.`);
 } catch (e) {

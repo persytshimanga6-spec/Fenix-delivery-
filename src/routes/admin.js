@@ -41,6 +41,7 @@ r.get('/dashboard', (_req, res) => {
     recent_sales: db.prepare(`SELECT x.id, x.agency_id, a.name agency_name, x.total_fc, x.pay_method, x.created_at FROM sales x JOIN agencies a ON a.id = x.agency_id
       ORDER BY x.id DESC LIMIT 5`).all().map((x) => ({ ...x, receipt_no: receiptNo(x.id) })),
     seller_pin_set: !!setting('seller_pin_hash'),
+    by_method_today: salesReport('today').by_method,
     by_status: db.prepare('SELECT status, COUNT(*) n FROM shipments GROUP BY status').all(),
     drivers: db.prepare(`SELECT u.id, u.name, u.zone, u.last_lat, u.last_lng, u.last_seen,
       (SELECT COUNT(*) FROM shipments s WHERE s.driver_id = u.id AND s.status IN ('cree','ramasse','au_depot','en_livraison','echec')) open,
@@ -206,8 +207,14 @@ r.put('/rates', (req, res) => {
     }
     const allowed = ['company_name', 'company_address', 'company_phone', 'express_supplement_fc', 'retry_fee_fc', 'insurance_pct', 'driver_share_salarie_pct', 'driver_share_independant_pct', 'relay_commission_pct',
       'base_petit_fc', 'base_moyen_fc', 'base_grand_fc', 'fuel_price_fc', 'fuel_l_per_km', 'minute_fc', 'speed_normal_kmh', 'speed_rush_kmh',
-      'rush_hours', 'road_factor', 'momo_mpesa', 'momo_orange', 'momo_airtel', 'carto_api_key'];
-    for (const [k, v] of Object.entries(req.body.settings || {})) {
+      'rush_hours', 'road_factor', 'momo_mpesa', 'momo_orange', 'momo_airtel', 'carto_api_key', 'usd_rate_fc'];
+    for (let [k, v] of Object.entries(req.body.settings || {})) {
+      if (k === 'usd_rate_fc') { // taux du jour, le même que celui de la caisse
+        if (v === '' || v === null) continue;
+        const n = Math.round(Number(v));
+        if (!Number.isFinite(n) || n < 100 || n > 100000) fail(400, 'Taux du jour invalide : 1 $ = … FC (entre 100 et 100 000)');
+        v = String(n);
+      }
       if (allowed.includes(k)) db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, String(v));
     }
     for (const c of req.body.communes || []) db.prepare('UPDATE communes SET secteur = ? WHERE name = ?').run(String(c.secteur), c.name);
@@ -420,6 +427,7 @@ r.get('/notifications', (req, res) => {
 
 // ----- Caisse au comptoir : rapports, historique -----
 const PERIODS = { today: 0, week: 6, month: 29 };
+const SALE_METHODS = [['cash', 'Espèces'], ['mpesa', 'M-Pesa'], ['orange', 'Orange Money'], ['airtel', 'Airtel Money'], ['carte', 'Carte bancaire'], ['usd', 'Dollars'], ['mix', 'Mixte']];
 export function salesReport(period = 'today') {
   const days = PERIODS[period] ?? 0;
   const since = `date('now','-${days} day')`;
@@ -447,6 +455,15 @@ export function salesReport(period = 'today') {
   return {
     period: PERIODS[period] === undefined ? 'today' : period,
     by_product: byProduct,
+    // Par moyen de paiement : nombre de ventes et total (FC), même à 0.
+    by_method: SALE_METHODS.map(([method, label]) => {
+      const x = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(total_fc),0) t FROM sales WHERE pay_method = ? AND date(created_at) >= ${since}`).get(method);
+      return { method, label, count: x.n, total_fc: x.t };
+    }),
+    // « dont payé en $ » : dollars apportés (ventes en $ et partie en $ des ventes mixtes) et leur valeur au taux de chaque vente.
+    ...(() => { const x = db.prepare(`SELECT COALESCE(SUM(received_usd),0) usd, COALESCE(SUM(ROUND(received_usd * rate_fc)),0) fc FROM sales
+        WHERE currency IN ('USD','MIX') AND date(created_at) >= ${since}`).get();
+      return { usd_received: Math.round(x.usd * 100) / 100, usd_received_fc: x.fc }; })(),
     total_sales_fc: s.revenue, revenue_fc: s.revenue, transactions: s.transactions, products_sold: it.sold,
     stock_value_fc: stockValue(), cogs_fc: it.cogs, gross_profit_fc: grossProfit(s.revenue, it.cogs), by_day: series
   };

@@ -126,28 +126,37 @@ function payState() {
   const lines = [...cart.keys()].map(lineCalc);
   const sub = lines.reduce((t, l) => t + l.gross, 0), discount = lines.reduce((t, l) => t + l.discount, 0), total = sub - discount;
   // Dollars : le client apporte des $, au taux du jour tapé à la caisse ; la monnaie est rendue en FC.
-  const isUsd = salePay === 'usd';
+  const isUsd = salePay === 'usd', isMix = salePay === 'mix';
   const rate = Math.round(Number($('#usdRate').value) || 0);
   const totalUsd = rate > 0 ? Math.ceil((total / rate) * 100) / 100 : NaN;
   const raw = $('#payReceived').value;
-  const receivedUsd = isUsd && raw !== '' ? Math.round(Number(raw) * 100) / 100 : NaN;
-  const received = isUsd ? (Number.isFinite(receivedUsd) && rate > 0 ? Math.round(receivedUsd * rate) : NaN) : raw === '' ? NaN : num(raw);
+  // Mixte : dollars × taux + francs (même calcul que le serveur).
+  const mixUsd = Math.round((Number($('#mixUsd').value) || 0) * 100) / 100, mixFc = Math.round(Number($('#mixFc').value) || 0);
+  const mixEmpty = $('#mixUsd').value === '' && $('#mixFc').value === '';
+  const receivedUsd = isMix ? mixUsd : isUsd && raw !== '' ? Math.round(Number(raw) * 100) / 100 : NaN;
+  const received = isMix ? (rate > 0 && !mixEmpty ? Math.round(mixUsd * rate) + mixFc : NaN)
+    : isUsd ? (Number.isFinite(receivedUsd) && rate > 0 ? Math.round(receivedUsd * rate) : NaN) : raw === '' ? NaN : num(raw);
   let err = lines.find((l) => l.err)?.err || '';
   if (err) { /* remise refusée */ }
-  else if (isUsd && !(rate >= 100)) err = 'Tapez le taux du jour (1 $ = … FC) avant de continuer';
+  else if ((isUsd || isMix) && !(rate >= 100)) err = 'Tapez le taux du jour (1 $ = … FC) avant de continuer';
+  else if (isMix && (mixUsd < 0 || mixFc < 0)) err = 'Les montants apportés ne peuvent pas être négatifs';
+  else if (isMix && mixEmpty) err = 'Saisissez les dollars et / ou les francs apportés';
+  else if (isMix && received < total) err = `Il manque ${fc(total - received)}`;
   else if (!Number.isFinite(received)) err = isUsd ? 'Saisissez les dollars apportés par le client' : 'Saisissez le montant reçu';
   else if (received < total) err = isUsd ? `Montant apporté insuffisant : il manque ${usd(Math.ceil(((total - received) / rate) * 100) / 100)} (${fc(total - received)})`
     : `Montant reçu insuffisant : il manque ${fc(total - received)}`;
-  return { lines, sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err, isUsd, rate, totalUsd, receivedUsd };
+  return { lines, sub, discount, total, received, change: Number.isFinite(received) ? received - total : 0, err, isUsd, isMix, rate, totalUsd, receivedUsd, mixUsd, mixFc };
 }
 function renderPay() {
   const st = payState();
   $('#paySub').textContent = fc(st.sub); $('#payTotal').textContent = fc(Math.max(0, st.total));
-  $('#usdBox').classList.toggle('hidden', !st.isUsd);
+  $('#usdBox').classList.toggle('hidden', !st.isUsd && !st.isMix);
+  $('#mixBox').classList.toggle('hidden', !st.isMix); $('#payRecWrap').classList.toggle('hidden', st.isMix);
+  $('#mixSum').textContent = st.isMix && Number.isFinite(st.received) ? `${usd(st.mixUsd)} (${fc(Math.round(st.mixUsd * st.rate))}) + ${fc(st.mixFc)} = ${fc(st.received)}` : '—';
   $('#usdTotal').textContent = Number.isFinite(st.totalUsd) ? `${usd(st.totalUsd)} · ${fc(st.total)}` : '—';
   $('#payRecLabel').textContent = st.isUsd ? 'Montant apporté par le client ($)' : 'Montant reçu (FC)';
   $('#payReceived').step = st.isUsd ? '0.01' : '1';
-  $('#payChangeLabel').textContent = st.isUsd ? 'Monnaie à rendre (en FC)' : 'Monnaie à rendre';
+  $('#payChangeLabel').textContent = st.isUsd || st.isMix ? 'Monnaie à rendre (en FC)' : 'Monnaie à rendre';
   $('#payDiscTotal').textContent = st.discount ? `− ${fc(st.discount)}` : fc(0);
   for (const l of st.lines) {
     const row = $(`[data-line="${l.p.id}"]`); if (!row) continue;
@@ -158,7 +167,7 @@ function renderPay() {
   $('#payChange').textContent = fc(Math.max(0, st.change));
   $('#payChange').classList.toggle('bad', !!st.err && st.received < st.total);
   const pctErr = st.lines.some((l) => l.err);
-  $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || (!pctErr && $('#payReceived').value === '' && !receivedTouched));
+  $('#payErr').textContent = st.err; $('#payErr').classList.toggle('hidden', !st.err || (!pctErr && !st.isMix && $('#payReceived').value === '' && !receivedTouched));
   const mobile = MOBILE.includes(salePay);
   const phoneOk = $('#payPhone').value.replace(/\D/g, '').length >= 9;
   const proofMissing = mobile && (!proofBlob || !phoneOk);
@@ -173,16 +182,18 @@ function renderPay() {
   $('#payGo').disabled = !!st.err || proofMissing;
   $('#payHint').textContent = salePay === 'cash' ? 'Comptez l’argent donné par le client.'
     : salePay === 'usd' ? 'Comptez les dollars donnés par le client. Vérifiez le taux du jour ; la monnaie se rend en FC.'
+    : salePay === 'mix' ? 'Le client paie une partie en dollars et le reste en francs. Vérifiez le taux du jour ; la monnaie se rend en FC.'
     : salePay === 'carte' ? 'Paiement sur le terminal de carte : saisissez le montant payé.'
       : 'Vérifiez le paiement sur le téléphone de l’entreprise : saisissez le montant reçu.';
 }
 function setPay(v) {
   if ((v === 'usd') !== (salePay === 'usd')) { $('#payReceived').value = ''; receivedTouched = false; } // FC ↔ $ : autre unité
   salePay = v;
-  if (v === 'usd' && !$('#usdRate').value && info.usd_rate_fc) $('#usdRate').value = info.usd_rate_fc; // dernier taux, à changer s'il a bougé
+  if (['usd', 'mix'].includes(v) && !$('#usdRate').value && info.usd_rate_fc) $('#usdRate').value = info.usd_rate_fc; // dernier taux, à changer s'il a bougé
+  if (v === 'mix') { renderPay(); (!$('#usdRate').value ? $('#usdRate') : $('#mixUsd')).focus(); return; }
   if (v === 'usd') { renderPay(); if (!$('#usdRate').value) $('#usdRate').focus(); else $('#payReceived').focus(); return; }
   // Mobile Money / carte : le client paie le montant exact (modifiable en cas de trop-perçu).
-  if (!['cash', 'usd'].includes(v) && !receivedTouched) $('#payReceived').value = payState().total;
+  if (!['cash', 'usd', 'mix'].includes(v) && !receivedTouched) $('#payReceived').value = payState().total;
   renderPay();
 }
 // Ouvre l'écran de paiement (après un scan, ou avec « Encaisser »). Remise et moyen de paiement sont gardés
@@ -192,6 +203,7 @@ const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-$
 function openPay() {
   if (!cart.size) return toast('Panier vide : scannez un article', true);
   if (!saleKey) saleKey = newKey(); // une clé par encaissement : un 2e envoi ne crée pas une 2e vente
+  if (!payOpenForCart) { $('#mixUsd').value = ''; $('#mixFc').value = ''; }
   if (!payOpenForCart) { pcts.clear(); salePay = 'cash'; $('#usdRate').value = info.usd_rate_fc || ''; proofBlob = null; $('#payRef').value = ''; $('#payPhone').value = ''; showProof(); payOpenForCart = true; }
   $('#payLines').innerHTML = [...cart].map(([id, n]) => { const p = product(id);
     return `<div class="cartline" data-line="${id}">${thumb(p, 'sm')}<span style="flex:1;min-width:0">${esc(p.name)}<div class="tiny muted">${n} × ${fc(p.price_fc)} = ${fc(n * p.price_fc)}</div>
@@ -217,6 +229,7 @@ $('#payLines').addEventListener('input', (e) => {
 $('#payReceived').oninput = () => { receivedTouched = true; renderPay(); };
 $('#payPhone').oninput = () => renderPay();
 $('#usdRate').oninput = () => renderPay();
+$('#mixUsd').oninput = () => renderPay(); $('#mixFc').oninput = () => renderPay();
 dlg.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') || e.target === dlg) dlg.close(); });
 $('#payForm').onsubmit = run(async (e) => {
   e.preventDefault();
@@ -227,7 +240,8 @@ $('#payForm').onsubmit = run(async (e) => {
   paying = true; $('#payGo').disabled = true;
   try {
     const body = { pay_method: salePay, amount_received_fc: st.received, client_key: saleKey,
-      ...(st.isUsd ? { usd_rate_fc: st.rate, received_usd: st.receivedUsd } : {}), payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
+      ...(st.isUsd ? { usd_rate_fc: st.rate, received_usd: st.receivedUsd } : {}),
+      ...(st.isMix ? { usd_rate_fc: st.rate, received_usd: st.mixUsd, received_fc: st.mixFc } : {}), payment_ref: mobile ? $('#payRef').value.trim() : undefined, payer_phone: mobile ? $('#payPhone').value.trim() : undefined,
       items: [...cart].map(([product_id, qty]) => ({ product_id, qty, discount_pct: Number(pcts.get(product_id) || 0) })) };
     let s;
     if (mobile) {
@@ -246,7 +260,7 @@ $('#payForm').onsubmit = run(async (e) => {
 function showReceipt(s) {
   const url = q(`/api/agency/sales/${s.id}/recu`);
   $('#recuNo').textContent = `Reçu ${s.receipt_no}`;
-  $('#recuSum').textContent = `Total ${fc(s.total_fc)}${s.currency === 'USD' ? ` · payé ${usd(s.received_usd)} au taux ${fc(s.rate_fc)}` : ''}${s.change_fc ? ` · monnaie à rendre ${fc(s.change_fc)}` : ''}`;
+  $('#recuSum').textContent = `Total ${fc(s.total_fc)}${s.currency === 'USD' ? ` · payé ${usd(s.received_usd)} au taux ${fc(s.rate_fc)}` : ''}${s.currency === 'MIX' ? ` · payé ${usd(s.received_usd)} + ${fc(s.received_fc)} au taux ${fc(s.rate_fc)}` : ''}${s.change_fc ? ` · monnaie à rendre ${fc(s.change_fc)}` : ''}`;
   $('#recuOpen').href = url;
   $('#recuFrame').src = url + (url.includes('?') ? '&' : '?') + 'embed=1';
   $('#recuDlg').showModal();

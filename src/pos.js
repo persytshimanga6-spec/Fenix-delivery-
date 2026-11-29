@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { fail, MOBILE } from './logic.js';
 
-export const POS_METHODS = ['cash', 'usd', ...MOBILE, 'carte']; // Espèces FC, Dollars ($), M-Pesa, Orange, Airtel, Carte bancaire (terminal externe)
+export const POS_METHODS = ['cash', 'usd', 'mix', ...MOBILE, 'carte']; // Espèces FC, Dollars ($), M-Pesa, Orange, Airtel, Carte bancaire (terminal externe)
 const int = (v) => Math.round(Number(v) || 0);
 
 /**
@@ -59,6 +59,22 @@ export function usdCheckout({ total, rate, receivedUsd }) {
   const totalUsd = Math.ceil((total / r) * 100) / 100; // arrondi au cent supérieur
   if (receivedFc < total) fail(400, `Montant apporté insuffisant : ${usd} $ = ${receivedFc.toLocaleString('fr-FR')} FC pour un total de ${total.toLocaleString('fr-FR')} FC (${totalUsd} $)`);
   return { rate: r, receivedUsd: usd, receivedFc, totalUsd, changeFc: receivedFc - total };
+}
+
+/**
+ * Paiement mixte (espèces en deux parties) : des dollars + des francs, au taux du jour ; monnaie rendue en FC.
+ * Ex. taux 2 800, total 140 000 FC : 20 $ (56 000 FC) + 84 000 FC → monnaie 0 ; 20 $ + 90 000 FC → monnaie 6 000 FC.
+ */
+export function mixCheckout({ total, rate, receivedUsd, receivedFc }) {
+  const r = usdRate(rate);
+  const num = (v) => (v === undefined || v === null || v === '' ? 0 : Number(v));
+  const usd = Math.round(num(receivedUsd) * 100) / 100, fcPart = Math.round(num(receivedFc));
+  if (!Number.isFinite(usd) || !Number.isFinite(fcPart)) fail(400, 'Montants apportés invalides');
+  if (usd < 0 || fcPart < 0) fail(400, 'Les montants apportés ne peuvent pas être négatifs');
+  if (usd === 0 && fcPart === 0) fail(400, 'Saisissez les dollars et / ou les francs apportés');
+  const usdFc = Math.round(usd * r), sumFc = usdFc + fcPart;
+  if (sumFc < total) fail(400, `Il manque ${(total - sumFc).toLocaleString('fr-FR')} FC`);
+  return { rate: r, receivedUsd: usd, usdFc, fcPart, sumFc, totalUsd: Math.ceil((total / r) * 100) / 100, changeFc: sumFc - total };
 }
 
 /** Numéro de reçu affiché : #000001, +1 à chaque vente. */

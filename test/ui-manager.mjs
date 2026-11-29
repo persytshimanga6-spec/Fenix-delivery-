@@ -167,9 +167,27 @@ try {
     await v.p2.click('#checkout'); await v.p2.waitForSelector('#payDlg[open]');
     await v.p2.fill('#payReceived', '100000'); await v.p2.click('#payGo'); await v.p2.waitForSelector('#recuDlg[open]');
     await v.c2.close();
-    // Vendeur avec « Mode vendeur » actif sur l'appareil : toujours caché.
+    // Vendeur avec « Mode vendeur » actif sur l'appareil : ni bouton, ni badge, jamais la fenêtre « Retour au mode administrateur ».
     const vs = await open2('0830000001', 'demo123', true);
-    assert.equal(await vs.p2.locator('#adminMode').isVisible(), false, 'vendeur en Mode vendeur'); await vs.c2.close();
+    assert.equal(await vs.p2.locator('#adminMode').isVisible(), false, 'vendeur en Mode vendeur');
+    assert.equal(await vs.p2.locator('#sellerBadge').isVisible(), false, 'vendeur : pas de badge');
+    await vs.p2.locator('#sellerBadge').dispatchEvent('click'); // clic là où le badge était
+    await vs.p2.locator('#sellerBadge').dispatchEvent('keydown', { key: 'Enter' });
+    await vs.p2.waitForTimeout(300);
+    assert.equal(await vs.p2.locator('#ownerDlg[open], #pinDlg[open]').count(), 0, 'aucune fenêtre pour le vendeur');
+    const vnav = await vs.p2.$$eval('header nav a', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.innerText.trim()));
+    assert.deepEqual(vnav, ['Vente', 'Déconnexion']);
+    seen.push(`vendeur en Mode vendeur : ${vnav.join(' · ')} (pas de badge, pas de fenêtre)`);
+    await vs.p2.locator('#catalog .prod').first().click(); await vs.p2.click('#checkout'); await vs.p2.waitForSelector('#payDlg[open]');
+    await vs.p2.fill('#payReceived', '100000'); await vs.p2.click('#payGo'); await vs.p2.waitForSelector('#recuDlg[open]');
+    await vs.p2.click('#recuNew');
+    // Paul se déconnecte ; le propriétaire se connecte sur ce navigateur → le badge apparaît pour lui, PIN → back-office.
+    await vs.p2.click('#out'); await vs.p2.waitForTimeout(300);
+    await vs.p2.request.post(`${base}/api/login`, { data: { phone: '0800000000', password: 'admin123' } });
+    await vs.p2.reload(); await vs.p2.waitForSelector('#sellerBadge:not(.hidden)');
+    await vs.p2.click('#sellerBadge'); await vs.p2.waitForSelector('#pinDlg[open]');
+    await vs.p2.fill('#pinForm [name=pin]', '2468'); await vs.p2.click('#pinForm button.primary'); await vs.p2.waitForURL(/\/admin\//);
+    await vs.c2.close();
     // Propriétaire hors Mode vendeur : caché ; en Mode vendeur : visible (fenêtre PIN, inchangé).
     const o = await open2('0800000000', 'admin123');
     assert.equal(await o.p2.locator('#adminMode').isVisible(), false, 'propriétaire hors Mode vendeur');
@@ -177,8 +195,10 @@ try {
     // Mode vendeur (écran du vendeur) : bouton caché pour tous ; le badge ouvre le PIN (propriétaire) ou les identifiants du propriétaire (manager).
     const os = await open2('0800000000', 'admin123', true);
     assert.equal(await os.p2.locator('#adminMode').isVisible(), false, 'propriétaire en Mode vendeur');
+    assert.ok(await os.p2.locator('#out').isVisible(), 'Déconnexion visible en Mode vendeur');
     await os.p2.click('#sellerBadge'); await os.p2.waitForSelector('#pinDlg[open]'); await os.c2.close();
     const ms = await open2('0840000001', 'jean1234', true);
+    assert.ok(await ms.p2.locator('#sellerBadge').isVisible(), 'manager : badge');
     assert.equal(await ms.p2.locator('#adminMode').isVisible(), false, 'manager en Mode vendeur');
     assert.equal(await ms.p2.locator('#backOffice').isVisible(), false, 'manager en Mode vendeur : Back office');
     await ms.p2.click('#sellerBadge'); await ms.p2.waitForSelector('#ownerDlg[open]');
@@ -231,7 +251,7 @@ try {
     assert.ok(await page.locator('#jPrint').isVisible()); assert.equal(nb(await page.textContent('#jPrint')), 'Imprimer');
     await page.selectOption('#jF [name=action]', 'vente'); await page.click('#jF button.blue'); await page.waitForTimeout(300);
     const rows = await page.locator('#jTable tbody tr').count();
-    assert.equal(rows, 2); assert.match(nb(await page.textContent('#jTable tbody')), /Jean/); // vente de Jean + vente du vendeur (test du bouton)
+    assert.equal(rows, 3); assert.match(nb(await page.textContent('#jTable tbody')), /Jean/); // vente de Jean + 2 ventes du vendeur (tests du bouton et du Mode vendeur)
     seen.push(`journal filtré « Vente » : ${rows} lignes — ${nb(await page.textContent('#jTable tbody tr')).slice(0, 110)}`);
     await shot('mgr-4-journal');
   });

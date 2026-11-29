@@ -420,14 +420,15 @@ $('#out').onclick = (e) => { e.preventDefault(); logout(); };
 
 // ---------------- Mode vendeur (affichage du back-office) ----------------
 if (seller) {
-  $$('header nav a').forEach((a) => a.classList.toggle('hidden', a.getAttribute('href') !== '#vente')); // Vente seulement
-  $('#sellerBadge').classList.remove('hidden'); // en Mode vendeur, le badge est la sortie (le bouton « Mode administrateur » reste caché)
+  // Vente + Déconnexion seulement (Déconnexion reste la sortie pour le vendeur).
+  $$('header nav a').forEach((a) => a.classList.toggle('hidden', a.getAttribute('href') !== '#vente' && a.id !== 'out'));
+  // Le badge « Vendeur » s'affiche seulement après la connexion, selon le rôle (voir requireLogin plus bas).
 }
-// Manager et vendeur voient « Mode administrateur », mais l'accès est réservé au propriétaire :
-// le code PIN seul ne suffit pas, il faut le téléphone et le mot de passe du propriétaire (vérifiés par le serveur).
+// « Mode administrateur » : caché pour le manager et le vendeur sur la Caisse ; en Mode vendeur, caché pour tout le monde et c'est le badge « Vendeur » qui sert de sortie (PIN pour le propriétaire, identifiants du propriétaire pour le manager, rien pour le vendeur).
 let me = null;
 const openAdminMode = (e) => {
   e.preventDefault();
+  if (!me || me.role === 'agent') return; // le vendeur ne voit jamais « Retour au mode administrateur »
   if (me?.role === 'admin') { $('#pinForm').reset(); $('#pinDlg').showModal(); $('[name=pin]', $('#pinForm')).focus(); return; }
   $('#ownerForm').reset(); $('#ownerErr').textContent = 'Accès réservé au propriétaire'; $('#ownerDlg').showModal();
 };
@@ -457,7 +458,8 @@ requireLogin(['agent', 'manager', 'admin'], run(async (u) => {
   me = u;
   // « Mode administrateur » : caché pour le manager et le vendeur sur la Caisse. Seul le propriétaire en Mode vendeur le garde (sortie avec le code PIN).
   if (u.role === 'manager' || u.role === 'agent') $('#adminMode').classList.add('hidden');
-  // En Mode vendeur (écran du vendeur), rien de plus : seulement Vente et le badge « Mode vendeur ».
+  // En Mode vendeur : badge « Vendeur » (la sortie) pour le propriétaire et le manager seulement, jamais pour le vendeur.
+  $('#sellerBadge').classList.toggle('hidden', !(seller && ['admin', 'manager'].includes(u.role)));
   if (u.role === 'manager' && !seller) $('#backOffice').classList.remove('hidden');
   if (u.role === 'admin' && !agencyParam) {
     const a = cfg.agencies[0];

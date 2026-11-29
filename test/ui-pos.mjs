@@ -276,7 +276,7 @@ try {
     assert.equal(await page.locator('#adminMode').isVisible(), false, 'bouton caché en Mode vendeur');
     assert.equal(await page.locator('#backOffice').isVisible(), false);
     const visibleNav = await page.$$eval('header nav a', (xs) => xs.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
-    assert.deepEqual(visibleNav, ['Vente']);
+    assert.deepEqual(visibleNav, ['Vente', 'Déconnexion']); // Déconnexion reste la sortie
     const badge = page.locator('#sellerBadge');
     assert.equal(await badge.getAttribute('title'), 'Revenir au back-office');
     assert.equal(await badge.getAttribute('role'), 'button');
